@@ -122,11 +122,9 @@
             return (process.env.DATABUFF_DSH_WORKSPACE_LOCKED || 'true').toLowerCase() !== 'false'
               && (process.env.DATABUFF_DSH_ADMIN_MODE || 'false').toLowerCase() !== 'true';
           })()
-        root: !!js >-
-          process.env.DATABUFF_DSH_WORKSPACE_ROOT
-          || (process.platform === 'linux'
-            ? '/data/logs/dsh/workspace'
-            : `${ctx.get('profileContext')?.dir || process.cwd()}/workspace`)
+        # The plugin does not create or pin a workspace: sessions keep the
+        # workspace DSH assigns to them (cwd / workspaceId are not overridden),
+        # so no session/conflict can arise from a plugin-selected directory.
         agentPreset: databuff-chatbi
 
 - id: directory-picker

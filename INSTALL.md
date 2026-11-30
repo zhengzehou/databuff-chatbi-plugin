@@ -14,8 +14,6 @@ The plugin consumes MCP tools already registered by DSH. It does not own the
 MCP URL, transport, or token. Install it into the profile that runs DSH:
 
 ```powershell
-$env:DATABUFF_DSH_WORKSPACE_ROOT = 'D:\databuff\dsh-workspace'
-
 dsh plugin --profile web add 'C:\Downloads\databuff-dsh-plugin-chatbi-0.1.10.tgz'
 ```
 
@@ -29,12 +27,11 @@ dsh plugin --profile tauri add 'C:\Downloads\databuff-dsh-plugin-chatbi-0.1.10.t
 For Linux:
 
 ```sh
-export DATABUFF_DSH_WORKSPACE_ROOT='/data/logs/dsh/workspace'
 dsh plugin --profile web add '/opt/packages/databuff-dsh-plugin-chatbi-0.1.10.tgz'
 ```
 
-The workspace variable is independent of MCP and is optional when the default
-Linux workspace path is acceptable.
+Each session keeps the workspace DSH assigns to it; the plugin does not create
+or pin one. This is independent of MCP.
 
 ## DSH MCP settings
 
@@ -62,8 +59,10 @@ creation will fail with the server name shown in the error.
 
 ## Workspace and authentication
 
-The plugin creates /data/logs/dsh/workspace automatically when the service
-user has permission. Otherwise create it and grant ownership before startup.
+The plugin does not create or pin a workspace. Each session keeps the workspace
+DSH assigns to it, so existing sessions never conflict with a plugin-selected
+directory. DATABUFF_DSH_WORKSPACE_ROOT is no longer used. The lock switch only
+hides the workspace picker in the browser.
 
 Authentication defaults to disabled test mode. In production, set
 DATABUFF_AUTH_REQUIRED=true and configure DATABUFF_AUTH_STATUS_URL,
@@ -83,7 +82,17 @@ export DATABUFF_DSH_REPORT_PUBLIC_BASE_URL='https://opt.beta.uletm.com/dsh'
 
 The DSH service user must be able to write to the configured directory. The
 tool returns a browser-openable report URL and a direct attachment download
-link. When DSH is behind a reverse proxy, forward
+link.
+
+Report tokens are persisted to an index file so links keep working after a DSH
+restart. By default it lives at `~/.databuff-chatbi/report-index.json` for the
+DSH service user; set `DATABUFF_DSH_REPORT_INDEX_FILE` to an absolute path to
+relocate it. Entries pointing at deleted files are pruned on load and the index
+is capped at 2048 entries. Reports generated before persistence was added have
+no index entry and their links cannot be restored after a restart; regenerate
+them to obtain new links.
+
+When DSH is behind a reverse proxy, forward
 `/databuff-chatbi/reports/` to the DSH web server and preserve its query string.
 If the public URL includes a path prefix, rewrite that prefix before forwarding
 the route. Set the public base URL to the browser-visible DSH origin, including

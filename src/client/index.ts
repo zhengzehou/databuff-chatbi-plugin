@@ -46,6 +46,11 @@ interface UiWorkspaceLike {
   startSession: (workspaceId?: string) => void
 }
 
+/** The client workspaces service exposed by the DSH runtime. */
+interface WorkspaceDeleteLike {
+  delete: (workspaceId: string) => Promise<unknown>
+}
+
 interface SessionSummaryLike {
   agentPreset?: string
   projectionValues?: Record<string, unknown>
@@ -196,10 +201,29 @@ function hideNewSessionWorkspacePicker(): () => void {
   }
 }
 
+/** Single source of truth for admin access, reused by UI gating and delete guard. */
+function currentAdminAccess(): boolean {
+  let storageValue: string | null = null
+  try {
+    storageValue = window.localStorage.getItem(ADMIN_STORAGE_KEY)
+  } catch {
+    // An unreadable storage flag must never grant admin privileges.
+  }
+  return isAdminAccessGranted(
+    window.__DATABUFF_WORKSPACE_CONFIG__?.adminMode === true,
+    storageValue,
+  )
+}
+
 function gateAdminUi(): () => void {
   const style = document.createElement('style')
   style.id = 'databuff-chatbi-admin-ui-visibility-style'
   style.textContent = `
+    /* Non-admin: hide the workspace "..." menu (rename / delete workspace). */
+    html[data-databuff-chatbi-admin-ui="false"] button[data-context-menu-trigger][aria-haspopup="menu"][aria-label^="工作区“"],
+    html[data-databuff-chatbi-admin-ui="false"] button[data-context-menu-trigger][aria-haspopup="menu"][aria-label^="Workspace actions for "] {
+      display: none !important;
+    }
     html[data-databuff-chatbi-admin-ui="false"] [data-sidebar-right-expand="true"],
     html[data-databuff-chatbi-admin-ui="false"] button[aria-label*="右侧边栏"],
     html[data-databuff-chatbi-admin-ui="false"] button[aria-label*="right sidebar" i],
@@ -216,22 +240,8 @@ function gateAdminUi(): () => void {
   `
   document.head.appendChild(style)
 
-  let storageWarningLogged = false
   const sync = () => {
-    let storageValue: string | null = null
-    try {
-      storageValue = window.localStorage.getItem(ADMIN_STORAGE_KEY)
-    } catch (error) {
-      if (!storageWarningLogged) {
-        console.warn('DataBuff ChatBI could not read the admin display flag from localStorage.', error)
-        storageWarningLogged = true
-      }
-    }
-    const enabled = isAdminAccessGranted(
-      window.__DATABUFF_WORKSPACE_CONFIG__?.adminMode === true,
-      storageValue,
-    )
-    document.documentElement.setAttribute('data-databuff-chatbi-admin-ui', String(enabled))
+    document.documentElement.setAttribute('data-databuff-chatbi-admin-ui', String(currentAdminAccess()))
   }
   const onStorage = (event: StorageEvent) => {
     if (event.key === ADMIN_STORAGE_KEY || event.key === null) sync()
@@ -245,6 +255,30 @@ function gateAdminUi(): () => void {
     window.removeEventListener('focus', sync)
     document.documentElement.removeAttribute('data-databuff-chatbi-admin-ui')
     style.remove()
+  }
+}
+
+/**
+ * Refuse workspace deletion for non-admins. Hiding the "..." button is only a
+ * UI convenience; wrapping the runtime service also blocks a direct call or a
+ * menu that slips through. The browser-only admin flag is invisible to the
+ * server, so the authoritative guard necessarily lives here in the client.
+ */
+function guardWorkspaceDelete(ctx: Context): () => void {
+  const workspaces = (ctx as Context & { get?: (key: string) => unknown }).get?.('workspaces') as WorkspaceDeleteLike | undefined
+  if (!workspaces || typeof workspaces.delete !== 'function') return () => {}
+
+  const original = workspaces.delete
+  const guarded: WorkspaceDeleteLike['delete'] = async function (this: WorkspaceDeleteLike, workspaceId) {
+    if (!currentAdminAccess()) {
+      throw new Error('无权限删除工作区：需要管理员权限')
+    }
+    return original.call(this, workspaceId)
+  }
+  workspaces.delete = guarded
+
+  return () => {
+    if (workspaces.delete === guarded) workspaces.delete = original
   }
 }
 
@@ -444,6 +478,7 @@ export function apply(ctx: Context): void {
   const config = window.__DATABUFF_CHATBI_CONFIG__
 
   ctx.effect(gateAdminUi, 'databuff-chatbi.admin-ui-visibility')
+  ctx.effect(() => guardWorkspaceDelete(ctx), 'databuff-chatbi.workspace-delete-guard')
   ctx.effect(() => lockSettingsAndPetEntrances(ctx), 'databuff-chatbi.admin-surface-lock')
   ctx.effect(() => watchChatBiModeEffects(ctx), 'databuff-chatbi.mode-effects')
 

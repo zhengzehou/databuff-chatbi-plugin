@@ -131,33 +131,27 @@ Remove-Item Env:DATABUFF_DSH_ADMIN_MODE
 任意一种条件成立即可显示这些控件。该值只控制前端显隐，用户可自行修改，不能作为身份
 认证或服务端授权。工作区选择、Agent preset 等宿主策略仍由上述环境变量控制。
 
-## 服务端工作区锁定
+## 工作区与会话策略
 
-锁定模式下，插件会在宿主 API 层覆盖客户端提交的 `cwd`、`workspaceId` 和
-`agentPreset`，所有新会话固定使用服务端目录和 `databuff-chatbi`：
+插件**不再创建或固定工作区**：会话由 DSH 自己决定其工作区（沿用当前工作区或最近
+工作区），插件不会覆盖客户端提交的 `cwd` / `workspaceId` / `reuseWorkspaceBlank`，
+因此不会与 DSH 已有的会话产生 `session/conflict`。插件在宿主 API 层只固定
+`agentPreset` 为 `databuff-chatbi`：
 
 ```powershell
-$env:DATABUFF_DSH_WORKSPACE_ROOT = 'D:\databuff\dsh-workspaces'
 $env:DATABUFF_DSH_WORKSPACE_LOCKED = 'true'
 ```
 
-需要明确隐藏“添加/选择工作区”并始终使用默认工作区时，设置：
+上面的“锁定”只影响浏览器外观：隐藏“添加/选择工作区”入口、侧边栏默认折叠，
+让界面固定在 DSH 当前工作区，不涉及服务端目录绑定。需要明确隐藏入口时设置：
 
 ```powershell
 $env:DATABUFF_DSH_HIDE_ADD_WORKSPACE = 'true'
 ```
 
-该变量同时关闭工作区选择入口并在服务端固定工作区，优先级高于
-`DATABUFF_DSH_ADMIN_MODE`。设为 `false` 可重新允许添加或选择工作区；未设置时
-沿用 `DATABUFF_DSH_WORKSPACE_LOCKED` 与 `DATABUFF_DSH_ADMIN_MODE` 的既有行为。
-
-未配置根目录时，非 Linux 默认使用当前 DSH profile 下的 `workspace` 目录；Linux 默认使用
-`/data/logs/dsh/workspace`。修改变量后必须重启 DSH。未显式设置
-`DATABUFF_DSH_HIDE_ADD_WORKSPACE` 时，管理员模式会临时解除工作区覆盖并恢复目录选择器。
-生产多用户环境应在身份接入后把根目录进一步划分为
-`<tenantId>\<userId>`，避免用户间共享可写目录。插件会尝试递归创建 Linux 默认目录，
-若 DSH 服务用户没有权限，启动/新建会话时会提示具体目录和权限错误；也可以通过
-`DATABUFF_DSH_WORKSPACE_ROOT` 指定其他可写目录。
+该变量优先级高于 `DATABUFF_DSH_ADMIN_MODE`。设为 `false` 可重新显示工作区选择入口；
+未设置时沿用 `DATABUFF_DSH_WORKSPACE_LOCKED` 与 `DATABUFF_DSH_ADMIN_MODE` 的既有行为。
+修改变量后必须重启 DSH。`DATABUFF_DSH_WORKSPACE_ROOT` 已不再生效，无需设置。
 
 ## 报告保存与浏览器下载
 
@@ -172,6 +166,17 @@ $env:DATABUFF_DSH_REPORT_PUBLIC_BASE_URL = 'https://opt.beta.uletm.com/dsh'
 `DATABUFF_DSH_REPORT_DIR` 支持绝对目录；相对目录以当前会话工作区为基准。DSH 服务用户
 必须有该目录的写入权限。报告工具会在会话回复中返回“直接打开”和“下载 HTML 文件”链接；
 下载请求返回附件响应，并支持中文文件名。
+
+报告链接的 token→文件映射会持久化到索引文件，默认位于 DSH 服务用户 home 目录下的
+`.databuff-chatbi/report-index.json`。如需放到其他位置，设置绝对路径：
+
+```powershell
+$env:DATABUFF_DSH_REPORT_INDEX_FILE = 'D:\databuff\report-index.json'
+```
+
+重启 DSH 后旧链接仍可打开；索引会自动删除指向已不存在文件的条目，最多保留 2048 条。
+**升级前生成的报告没有写入索引，重启后其链接无法恢复**，需要重新生成报告获得新链接。
+索引文件只保存在服务端，不对外暴露。
 
 通过反向代理访问 DSH 时，必须将 `/databuff-chatbi/reports/` 转发到 DSH Web 服务并保留
 查询参数；若公开地址包含路径前缀，代理需在转发时去掉此前缀。`DATABUFF_DSH_REPORT_PUBLIC_BASE_URL`

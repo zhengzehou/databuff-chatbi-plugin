@@ -2,12 +2,18 @@ import { describe, expect, it } from 'vitest'
 import {
   buildReportSessionTitle,
   buildReportUrl,
+  loadReportIndex,
   normalizeReportFileName,
+  normalizeReportIndex,
   normalizeReportPublicBaseUrl,
   reportContentDisposition,
   resolveReportDirectory,
+  resolveReportIndexFile,
   sanitizeReportHtml,
+  writeReportIndex,
 } from '../src/report'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 describe('report naming', () => {
@@ -51,5 +57,58 @@ describe('report naming', () => {
     expect(header).toContain('attachment; filename="')
     expect(header).toContain("filename*=UTF-8''")
     expect(header).toContain('%E6%9C%8D%E5%8A%A1%E5%B7%A1%E6%A3%80.html')
+  })
+})
+
+describe('report index persistence', () => {
+  const goodToken = 'FjulaJaZ1Tdud-o2YJTetU6bT4W1sLrw'
+  const directory = resolve('/srv/databuff-reports')
+
+  it('resolves the index path from an absolute env override, otherwise from home', () => {
+    const override = resolve('/srv/state/report-index.json')
+    expect(resolveReportIndexFile({ DATABUFF_DSH_REPORT_INDEX_FILE: `  ${override}  ` })).toBe(override)
+    expect(resolveReportIndexFile({ DATABUFF_DSH_REPORT_INDEX_FILE: 'relative.json' }))
+      .toBe(resolveReportIndexFile({}))
+  })
+
+  it('keeps only valid tokens, absolute directories, plain names, and existing files', () => {
+    const input = {
+      version: 1,
+      entries: {
+        [goodToken]: { directory, fileName: '报告.html' },
+        short: { directory, fileName: 'ok.html' },
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': { directory: 'relative/reports', fileName: 'ok.html' },
+        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb': { directory, fileName: '../escape.html' },
+        'cccccccccccccccccccccccccccccccc': { directory, fileName: 'gone.html' },
+      },
+    }
+    const index = normalizeReportIndex(input, path => path === join(directory, '报告.html'))
+    expect(Object.keys(index.entries)).toEqual([goodToken])
+    expect(index.entries[goodToken]).toEqual({ directory, fileName: '报告.html' })
+  })
+
+  it('returns an empty index for malformed payloads', () => {
+    expect(normalizeReportIndex(null).entries).toEqual({})
+    expect(normalizeReportIndex({ version: 2, entries: {} }).entries).toEqual({})
+    expect(normalizeReportIndex({ version: 1, entries: [] }).entries).toEqual({})
+  })
+
+  it('round-trips the index through disk', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'chatbi-report-index-'))
+    try {
+      const reportFile = join(tempDir, 'saved.html')
+      writeFileSync(reportFile, '<h1>ok</h1>')
+      const indexFile = join(tempDir, 'state', 'report-index.json')
+      writeReportIndex(indexFile, {
+        version: 1,
+        entries: { [goodToken]: { directory: tempDir, fileName: 'saved.html' } },
+      })
+      expect(loadReportIndex(indexFile).entries[goodToken]).toEqual({
+        directory: tempDir,
+        fileName: 'saved.html',
+      })
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
   })
 })
