@@ -245,3 +245,15 @@ Schema、只读 Doris、自监控与 Prometheus Tool。工具必须同时满足�
 3. DataBuff 服务端权限校验允许。
 
 任意 Shell、文件、Git、Browser、Web、插件管理和子 Agent Tool 都会被拒绝。
+
+# 服务器部署
+## 需要的变量和跳过token的插件
+#dsh plugin --profile web add github:zerodegress/dsh-authless
+#dsh plugin --profile web remove @islibaodong/dsh-login
+#dsh plugin --profile web remove @databuff/dsh-plugin-chatbi
+#dsh plugin --profile web add 
+export DATABUFF_DSH_REPORT_PUBLIC_BASE_URL=https://opt.uletm.com/dsh
+export DATABUFF_AUTH_REQUIRED='false'
+export DSH_LOGIN_AUTH_API_URL=https://opt.uletm.com/webapi/api/v1/dsh/auth/status
+export DSH_LOGIN_LOGIN_REDIRECT_URL=https://opt.uletm.com/databuff/
+export DSH_LOGIN_WEB_BASE_PATH=/dsh
