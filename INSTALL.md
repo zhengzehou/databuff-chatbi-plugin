@@ -84,13 +84,26 @@ The DSH service user must be able to write to the configured directory. The
 tool returns a browser-openable report URL and a direct attachment download
 link.
 
-Report tokens are persisted to an index file so links keep working after a DSH
-restart. By default it lives at `~/.databuff-chatbi/report-index.json` for the
-DSH service user; set `DATABUFF_DSH_REPORT_INDEX_FILE` to an absolute path to
-relocate it. Entries pointing at deleted files are pruned on load and the index
-is capped at 2048 entries. Reports generated before persistence was added have
-no index entry and their links cannot be restored after a restart; regenerate
-them to obtain new links.
+Report tokens are persisted as per-token entries so links keep working after a
+DSH restart and concurrent nodes do not overwrite a shared index. Without a
+configured shared workspace, entries live under
+`~/.databuff-chatbi/report-index.json.entries` for the DSH service user. When
+dsh-storage-db has `sharedWorkspaceRoot` configured, the entries are
+automatically stored under
+`<sharedWorkspaceRoot>/.databuff-chatbi/report-index.json.entries`. Set
+`DATABUFF_DSH_REPORT_INDEX_FILE` to an absolute path to override this location;
+in a cluster, every node must use the same shared path. Each preview/download
+request reloads its token mapping from disk, and the index is capped at 2048
+entries. Reports generated before persistence was added have no index entry and
+their links cannot be restored after a restart; regenerate them to obtain new
+links.
+
+For cluster access, all DSH nodes must mount the same workspace and report
+directories at identical absolute paths and have the same dsh-storage-db shared
+workspace configuration. If `DATABUFF_DSH_REPORT_DIR` is set to an absolute
+path, that directory must also be on shared storage. The reverse proxy/load
+balancer must route `/databuff-chatbi/reports/` requests, preserving the query
+string, to any DSH node.
 
 When DSH is behind a reverse proxy, forward
 `/databuff-chatbi/reports/` to the DSH web server and preserve its query string.

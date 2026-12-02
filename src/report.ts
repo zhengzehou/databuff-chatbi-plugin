@@ -1,8 +1,20 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  createReadStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
@@ -13,8 +25,8 @@ const REPORT_ROUTE = '/databuff-chatbi/reports'
 /**
  * 报告链接的 token→文件映射持久化文件。
  *
- * token 是随机值，不编码任何路径信息；只把映射落到磁盘，DSH 重启后可继续访问旧链接。
- * 默认放在服务用户的 home 下，避免随会话工作区变化而漂移。
+ * token 是随机值，不编码任何路径信息；映射按 token 分文件保存，避免集群节点并发覆盖。
+ * 配置共享工作区后索引也落在共享根目录，且每次请求都从磁盘读取最新映射。
  */
 const REPORT_INDEX_ENV = 'DATABUFF_DSH_REPORT_INDEX_FILE'
 const DEFAULT_INDEX_FILE = '.databuff-chatbi/report-index.json'
@@ -34,14 +46,51 @@ interface ReportIndex {
   entries: Record<string, StoredReport>
 }
 
-/** 同一进程内多个插件实例共享索引缓存，避免各自持有过期映射。 */
-const reportIndexes = new Map<string, ReportIndex>()
+const REPORT_INDEX_ENTRIES_SUFFIX = '.entries'
 
-/** 索引文件位置：显式环境变量优先，否则落在服务用户 home。 */
+/** 索引位置：环境变量优先，其次使用数据库插件配置的共享根目录，最后落在服务用户 home。 */
 export function resolveReportIndexFile(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env[REPORT_INDEX_ENV]?.trim()
-  if (configured && isAbsolute(configured)) return resolve(configured)
+  if (configured) {
+    if (!isAbsolute(configured)) throw new Error(`${REPORT_INDEX_ENV} must be an absolute path`)
+    return resolve(configured)
+  }
+  const sharedRoot = resolveSharedWorkspaceRoot(env)
+  if (sharedRoot) return join(sharedRoot, '.databuff-chatbi', 'report-index.json')
   return join(homedir(), DEFAULT_INDEX_FILE)
+}
+
+function resolveSharedWorkspaceRoot(env: NodeJS.ProcessEnv): string {
+  const configuredPath = env.DSH_STORAGE_DB_CONFIG_PATH?.trim()
+  if (configuredPath && !isAbsolute(configuredPath)) {
+    throw new Error('DSH_STORAGE_DB_CONFIG_PATH must be an absolute path')
+  }
+  const dshHome = env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+  const configFile = configuredPath
+    ? resolve(configuredPath)
+    : join(resolve(dshHome), '.dsh-storage-db.json')
+  let contents: string
+  try {
+    contents = readFileSync(configFile, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
+    throw error
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(contents)
+  } catch (error) {
+    throw new Error(`Invalid dsh-storage-db config JSON: ${configFile}`, { cause: error })
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid dsh-storage-db config object: ${configFile}`)
+  }
+  const root = Reflect.get(parsed, 'sharedWorkspaceRoot')
+  if (root === undefined || root === '') return ''
+  if (typeof root !== 'string' || !isAbsolute(root.trim())) {
+    throw new Error('sharedWorkspaceRoot in dsh-storage-db config must be an absolute path')
+  }
+  return resolve(root.trim())
 }
 
 /**
@@ -83,23 +132,102 @@ export function loadReportIndex(indexFile: string): ReportIndex {
 
 /** 原子写入索引：先写临时文件再 rename，避免进程中断留下半截 JSON。 */
 export function writeReportIndex(indexFile: string, index: ReportIndex): void {
+  const tempFile = `${indexFile}.${process.pid}.${randomUUID()}.tmp`
+  let descriptor: number | undefined
   try {
     mkdirSync(dirname(indexFile), { recursive: true })
-    const tempFile = `${indexFile}.${process.pid}.tmp`
-    writeFileSync(tempFile, JSON.stringify(index), { encoding: 'utf8', mode: 0o600 })
+    descriptor = openSync(tempFile, 'wx', 0o600)
+    writeFileSync(descriptor, JSON.stringify(index), { encoding: 'utf8' })
+    closeSync(descriptor)
+    descriptor = undefined
     renameSync(tempFile, indexFile)
-  } catch {
-    // 索引写入失败不影响本次报告保存；仅在重启后该链接可能失效。
+  } catch (error) {
+    if (descriptor !== undefined) closeSync(descriptor)
+    if (existsSync(tempFile)) {
+      try {
+        unlinkSync(tempFile)
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], 'Report index temporary file cleanup failed')
+      }
+    }
+    throw error
   }
 }
 
-function getReportIndex(indexFile: string): ReportIndex {
-  let index = reportIndexes.get(indexFile)
-  if (!index) {
-    index = loadReportIndex(indexFile)
-    reportIndexes.set(indexFile, index)
+function reportEntriesDirectory(indexFile: string): string {
+  return `${indexFile}${REPORT_INDEX_ENTRIES_SUFFIX}`
+}
+
+export function writeReportEntry(indexFile: string, token: string, report: StoredReport): void {
+  if (!TOKEN_PATTERN.test(token)
+    || !isAbsolute(report.directory)
+    || basename(report.fileName) !== report.fileName
+    || !report.fileName.toLowerCase().endsWith('.html')
+    || !existsSync(join(report.directory, report.fileName))) {
+    throw new Error('Invalid report token index entry')
   }
-  return index
+  const entriesDirectory = reportEntriesDirectory(indexFile)
+  mkdirSync(entriesDirectory, { recursive: true })
+  const target = join(entriesDirectory, `${token}.json`)
+  const tempFile = `${target}.${process.pid}.${randomUUID()}.tmp`
+  let descriptor: number | undefined
+  try {
+    descriptor = openSync(tempFile, 'wx', 0o600)
+    writeFileSync(descriptor, JSON.stringify({ ...report, createdAt: Date.now() }), { encoding: 'utf8' })
+    closeSync(descriptor)
+    descriptor = undefined
+    renameSync(tempFile, target)
+    pruneReportEntries(entriesDirectory)
+  } catch (error) {
+    if (descriptor !== undefined) closeSync(descriptor)
+    if (existsSync(tempFile)) {
+      try {
+        unlinkSync(tempFile)
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], 'Report entry temporary file cleanup failed')
+      }
+    }
+    throw error
+  }
+}
+
+function pruneReportEntries(entriesDirectory: string): void {
+  const entries: { fileName: string; modifiedAt: number }[] = []
+  for (const fileName of readdirSync(entriesDirectory)) {
+    if (!/^[A-Za-z0-9_-]{32}\.json$/.test(fileName)) continue
+    try {
+      entries.push({
+        fileName,
+        modifiedAt: lstatSync(join(entriesDirectory, fileName)).mtimeMs,
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  entries.sort((left, right) => left.modifiedAt - right.modifiedAt)
+  for (const entry of entries.slice(0, Math.max(0, entries.length - MAX_INDEX_ENTRIES))) {
+    try {
+      unlinkSync(join(entriesDirectory, entry.fileName))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+}
+
+export function loadReportEntry(indexFile: string, token: string): StoredReport | undefined {
+  if (!TOKEN_PATTERN.test(token)) return undefined
+  const sidecar = join(reportEntriesDirectory(indexFile), `${token}.json`)
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(sidecar, 'utf8'))
+    const index = normalizeReportIndex({ version: INDEX_VERSION, entries: { [token]: parsed } })
+    const report = index.entries[token]
+    if (report !== undefined) return report
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new Error(`Could not read ChatBI report index entry: ${sidecar}`, { cause: error })
+    }
+  }
+  return loadReportIndex(indexFile).entries[token]
 }
 
 const CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -236,7 +364,6 @@ export function buildReportSessionTitle(
 
 export function registerReportTool(ctx: Context, options: ReportToolOptions = {}): void {
   const indexFile = resolveReportIndexFile()
-  const index = getReportIndex(indexFile)
   const publicBaseUrl = normalizeReportPublicBaseUrl(options.publicBaseUrl)
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
@@ -250,7 +377,14 @@ export function registerReportTool(ctx: Context, options: ReportToolOptions = {}
       const requestUrl = new URL(req.url ?? '/', 'http://localhost')
       const pathname = requestUrl.pathname
       const token = pathname.slice(`${REPORT_ROUTE}/`.length)
-      const stored = TOKEN_PATTERN.test(token) ? index.entries[token] : undefined
+      let stored: StoredReport | undefined
+      try {
+        stored = loadReportEntry(indexFile, token)
+      } catch {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Report index unavailable.')
+        return
+      }
       const reportPath = stored ? join(stored.directory, stored.fileName) : undefined
       if (!reportPath) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -333,13 +467,7 @@ export function registerReportTool(ctx: Context, options: ReportToolOptions = {}
         signal: exec.signal,
       })
       const token = randomBytes(24).toString('base64url')
-      index.entries[token] = { directory: reportDir, fileName }
-      // 索引只保留最近条目，避免长期运行后无限增长。
-      const tokens = Object.keys(index.entries)
-      for (let i = 0; i < tokens.length - MAX_INDEX_ENTRIES; i += 1) {
-        delete index.entries[tokens[i]]
-      }
-      writeReportIndex(indexFile, index)
+      writeReportEntry(indexFile, token, { directory: reportDir, fileName })
       const previewUrl = buildReportUrl(publicBaseUrl, `${REPORT_ROUTE}/${token}`)
       const downloadUrl = `${previewUrl}?download=1`
       const shareUrl = previewUrl

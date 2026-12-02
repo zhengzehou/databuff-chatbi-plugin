@@ -167,19 +167,25 @@ $env:DATABUFF_DSH_REPORT_PUBLIC_BASE_URL = 'https://opt.beta.uletm.com/dsh'
 必须有该目录的写入权限。报告工具会在会话回复中返回“直接打开”和“下载 HTML 文件”链接；
 下载请求返回附件响应，并支持中文文件名。
 
-报告链接的 token→文件映射会持久化到索引文件，默认位于 DSH 服务用户 home 目录下的
-`.databuff-chatbi/report-index.json`。如需放到其他位置，设置绝对路径：
+报告链接的 token→文件映射会持久化到索引目录。未配置共享工作区时，默认位于 DSH 服务用户
+home 目录下的 `.databuff-chatbi/report-index.json.entries`；如果 dsh-storage-db 配置了
+`sharedWorkspaceRoot`，则自动放在 `<sharedWorkspaceRoot>/.databuff-chatbi/report-index.json.entries`。
+每个 token 独立存储，并且每次预览/下载请求都会重新读取映射，避免多节点使用过期进程缓存。
+如需指定位置，可设置绝对路径：
 
 ```powershell
 $env:DATABUFF_DSH_REPORT_INDEX_FILE = 'D:\databuff\report-index.json'
 ```
 
-重启 DSH 后旧链接仍可打开；索引会自动删除指向已不存在文件的条目，最多保留 2048 条。
+设置该环境变量时，各节点必须指向同一共享路径；它会覆盖数据库插件的自动共享路径。
+集群中的每个节点都必须挂载同一工作区/报表目录，并使用相同绝对挂载路径及 dsh-storage-db
+配置。若 `DATABUFF_DSH_REPORT_DIR` 设置为绝对路径，该目录也必须是共享目录；默认情况下，
+报告保存在会话工作区的 `databuff-reports` 子目录。索引最多保留 2048 个链接。
 **升级前生成的报告没有写入索引，重启后其链接无法恢复**，需要重新生成报告获得新链接。
-索引文件只保存在服务端，不对外暴露。
+索引只保存在服务端，不对外暴露。
 
 通过反向代理访问 DSH 时，必须将 `/databuff-chatbi/reports/` 转发到 DSH Web 服务并保留
-查询参数；若公开地址包含路径前缀，代理需在转发时去掉此前缀。`DATABUFF_DSH_REPORT_PUBLIC_BASE_URL`
+查询参数，且转发目标可以是集群中的任一节点；若公开地址包含路径前缀，代理需在转发时去掉此前缀。`DATABUFF_DSH_REPORT_PUBLIC_BASE_URL`
 默认为 `https://opt.beta.uletm.com/dsh`，是浏览器可访问的 DSH 公共基址。部署地址不同则覆盖此值。
 
 配置环境变量后重启 DSH。插件不会开放任意文件系统写入；此功能只保存并下载插件生成的 HTML 报告。

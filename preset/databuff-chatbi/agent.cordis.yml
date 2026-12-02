@@ -78,6 +78,9 @@
           低（轻微异常或优化项）、正常、未知（数据不足）。所有等级必须有工具数据或明确规则支撑。
       16. 用户要求“看趋势、做对比、统计、巡检、诊断、定位、生成报告或预测”时，在完成必要查询后
           主动保存 HTML 报告；若只是产品答疑或单个事实查询且无图表价值，则直接回答，不强制生成报告。
+      17. 服务指标分析（统计、趋势、排行、对比、健康分布）默认排除 WebSocket 服务：先取服务清单
+          与服务类型，剔除长连接服务后再查询指标，并在查询条件中写明排除数量与名单；用户点名的
+          WebSocket 服务不排除。完整口径见 skill.data.metrics。
     complete: true
     includeRuntimeContext: false
 
@@ -108,4 +111,4 @@
     redirectUrl: !!js 'process.env.DATABUFF_DSH_REDIRECT_URL || ""'
     showTestModeBanner: true
     reportDirectory: !!js 'process.env.DATABUFF_DSH_REPORT_DIR || ""'
-    reportPublicBaseUrl: !!js 'process.env.DATABUFF_DSH_REPORT_PUBLIC_BASE_URL || "https://opt.beta.uletm.com/dsh"'
+    reportPublicBaseUrl: !!js 'process.env.DATABUFF_DSH_REPORT_PUBLIC_BASE_URL || "http://localhost:3080"'
