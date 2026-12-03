@@ -1,4 +1,4 @@
 interface:
-  display_name: "DataBuff ²úÆ·´ğÒÉ"
-  short_description: "½â´ğ DataBuff ²úÆ·¹¦ÄÜ¡¢ÅäÖÃ·½Ê½Óë³£¼ûÊ¹ÓÃÎÊÌâ"
-  default_prompt: "Ê¹ÓÃ $databuff-product-support ½â´ğÒ»¸ö DataBuff ²úÆ·Ê¹ÓÃÎÊÌâ¡£"
+  display_name: "DataBuff äº§å“ç­”ç–‘"
+  short_description: "è§£ç­” DataBuff äº§å“åŠŸèƒ½ã€é…ç½®æ–¹å¼ä¸å¸¸è§ä½¿ç”¨é—®é¢˜"
+  default_prompt: "ä½¿ç”¨ $databuff-product-support è§£ç­”ä¸€ä¸ª DataBuff äº§å“ä½¿ç”¨é—®é¢˜ã€‚"

@@ -427,7 +427,6 @@ export function registerReportTool(ctx: Context, options: ReportToolOptions = {}
           path: { type: 'string', required: true },
           previewUrl: { type: 'string', required: true },
           downloadUrl: { type: 'string', required: true },
-          shareUrl: { type: 'string', required: true },
           sessionTitle: { type: 'string', required: true },
           sessionRenamed: { type: 'boolean', required: true },
           bytes: { type: 'integer', required: true },
@@ -439,7 +438,6 @@ export function registerReportTool(ctx: Context, options: ReportToolOptions = {}
           `HTML report saved on the DSH server: ${value.path}`,
           `[直接打开报告](${value.previewUrl})`,
           `[下载 HTML 文件](${value.downloadUrl})`,
-          `[分享报告](${value.shareUrl})（仅分享给有权访问当前 DSH/DataBuff 环境的用户）`,
           value.sessionRenamed ? `会话已重命名为：${value.sessionTitle}` : `建议会话名称：${value.sessionTitle}`,
         ].join('\n\n'),
       }],
@@ -470,7 +468,6 @@ export function registerReportTool(ctx: Context, options: ReportToolOptions = {}
       writeReportEntry(indexFile, token, { directory: reportDir, fileName })
       const previewUrl = buildReportUrl(publicBaseUrl, `${REPORT_ROUTE}/${token}`)
       const downloadUrl = `${previewUrl}?download=1`
-      const shareUrl = previewUrl
       const sessionTitle = buildReportSessionTitle(fileName, html, args.reportTitle)
       let sessionRenamed = false
       try {
@@ -486,7 +483,7 @@ export function registerReportTool(ctx: Context, options: ReportToolOptions = {}
         // temporarily unavailable; the suggested title is still returned.
       }
       return {
-        fileName, path: reportPath, previewUrl, downloadUrl, shareUrl,
+        fileName, path: reportPath, previewUrl, downloadUrl,
         sessionTitle, sessionRenamed, bytes,
       }
     },

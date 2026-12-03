@@ -1,4 +1,4 @@
 interface:
-  display_name: "DataBuff ÖÇÄÜÑ²¼ì"
-  short_description: "Ö´ĞĞ DataBuff ·şÎñ½¡¿µÑ²¼ì¡¢Òì³£·¢ÏÖÓëÕï¶Ï·ÖÎöÁ÷³Ì"
-  default_prompt: "Ê¹ÓÃ $databuff-inspection ¶ÔÖ¸¶¨·şÎñÖ´ĞĞ½¡¿µÑ²¼ì²¢Êä³ö½áÂÛ¡£"
+  display_name: "DataBuff æ™ºèƒ½å·¡æ£€"
+  short_description: "æ‰§è¡Œ DataBuff æœåŠ¡å¥åº·å·¡æ£€ã€å¼‚å¸¸å‘ç°ä¸è¯Šæ–­åˆ†ææµç¨‹"
+  default_prompt: "ä½¿ç”¨ $databuff-inspection å¯¹æŒ‡å®šæœåŠ¡æ‰§è¡Œå¥åº·å·¡æ£€å¹¶è¾“å‡ºç»“è®ºã€‚"
