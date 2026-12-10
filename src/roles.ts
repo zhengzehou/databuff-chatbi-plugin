@@ -47,6 +47,32 @@ export const CHATBI_ROLE_SOURCE_KIND = 'databuff-role'
  */
 export const CHATBI_ROLE_SYNC_PATH = '/dsh-chatbi-role'
 
+/**
+ * Candidate URLs for the role report endpoint, most likely first.
+ *
+ * The DSH web app is often served under a reverse-proxy path prefix (`/dsh/`),
+ * and that proxy strips the prefix before forwarding to DSH. Posting to the
+ * origin root therefore reaches the gateway instead of the plugin route, which
+ * answers 404/500 with an HTML body. The client tries the page base first and
+ * accepts only the endpoint's own 204, so a gateway that answers 200 with the
+ * SPA shell can never be mistaken for a successful report.
+ */
+export function roleSyncUrlCandidates(baseUri: string, pathname: string): string[] {
+  const candidates: string[] = []
+  const push = (value: string): void => {
+    if (value && !candidates.includes(value)) candidates.push(value)
+  }
+  try {
+    push(new URL(CHATBI_ROLE_SYNC_PATH.replace(/^\//, ''), baseUri).href)
+  } catch {
+    // An unparsable base URI simply contributes no candidate.
+  }
+  const firstSegment = pathname.split('/').filter(Boolean)[0]
+  if (firstSegment) push(`/${firstSegment}${CHATBI_ROLE_SYNC_PATH}`)
+  push(CHATBI_ROLE_SYNC_PATH)
+  return candidates
+}
+
 /** Validate the browser's role report before storing it for a session. */
 export function parseChatbiRoleSyncPayload(value: unknown): {
   sessionId: string
@@ -65,6 +91,22 @@ export function resolveChatbiRole(key: unknown): ChatbiRole {
   return CHATBI_ROLES.find(role => role.key === key)
     ?? CHATBI_ROLES.find(role => role.key === DEFAULT_CHATBI_ROLE)
     ?? CHATBI_ROLES[0]!
+}
+
+/**
+ * Resolve a role from a server-declared value, or `undefined` when it names none.
+ *
+ * The auth status endpoint declares the default role by its display name
+ * (智能问数 / 智能巡检 / 产品答疑 / 运维专家); the stable key is accepted too so a
+ * deployment may report either form. Matching is exact apart from key case, so
+ * an unexpected value never silently selects the wrong role.
+ */
+export function findChatbiRole(value: unknown): ChatbiRole | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  if (!text) return undefined
+  const lowered = text.toLowerCase()
+  return CHATBI_ROLES.find(role => role.label === text || role.key === lowered)
 }
 
 /** Model-facing directive text injected as context for one role. */

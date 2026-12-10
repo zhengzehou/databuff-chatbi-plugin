@@ -204,7 +204,17 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 ## 角色指令与上下文注入
 
 新会话页面的角色条（智能问数 / 智能巡检 / 产品答疑 / 运维专家）决定本轮要
-加载的 Skill。选定角色后，浏览器在提交消息前把角色上报给 DSH 宿主：
+加载的 Skill。
+
+**默认角色**：页面启动时会请求一次 `authStatusUrl`（默认
+`/webapi/api/v1/dsh/auth/status`），若响应体含 `role` 字段（也兼容 `data.role`），
+且取值是四个角色名之一（智能问数 / 智能巡检 / 产品答疑 / 运维专家）或对应角色 key
+（`query` / `inspection` / `support` / `operations`，key 不区分大小写），就把它作为
+角色条的默认选中项。接口不存在、返回非 JSON、缺少 `role` 或取值不在上述范围内时，
+保持原有默认值 `query`（智能问数）。**用户手动点选过角色后不再被覆盖**；该请求只在
+启动时发一次，与登录态轮询互不影响（鉴权关闭时同样会读一次）。
+
+选定角色后，浏览器在提交消息前把角色上报给 DSH 宿主：
 
 - `POST /dsh-chatbi-role`，请求体 `{"sessionId": "<session id>", "role": "<role key>"}`；
   该端点在 profile 作用域注册，只接受 POST，请求体超过 2 KB 时忽略。
@@ -218,7 +228,12 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 
 - 反向代理必须把 `/dsh-chatbi-role` 转发给 DSH Web 服务，否则浏览器上报失败。
   该路径刻意放在 `/webapi/*`、`/databuff/*` 之外，避免与 DataBuff 后端命名空间冲突。
-- 上报失败时角色退回默认值 `query`（智能问数），对话本身不受影响。
+- DSH 挂在路径前缀下（例如 `/dsh/`）时，代理按前缀剥离规则转发，浏览器必须请求
+  `<前缀>/dsh-chatbi-role`。客户端会依次尝试「页面 base → 路径首段 → 源根」三个候选地址，
+  **只把插件路由自己返回的 204 视为成功**，因此网关返回 200 HTML 页面不会被误判为已上报；
+  成功的地址会被记住，后续轮次直接复用。
+- 上报失败时角色退回默认值 `query`（智能问数），对话本身不受影响；此时角色条右侧会
+  出现「角色未生效：未能上报到 DSH」提示，控制台也会打印具体失败地址与状态码。
 - 只有通过 `cordis.patch.yml` 启动（同时加载 profile 作用域与 preset 作用域的插件行）
   时角色注入才完整；缺少 profile 作用域那一行时，端点不存在，行为同上降级。
 

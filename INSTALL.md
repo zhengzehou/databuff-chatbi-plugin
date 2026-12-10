@@ -120,8 +120,14 @@ new session and verify that the DataBuff MCP tools are available.
 ## Role selection
 
 The hero role bar (智能问数 / 智能巡检 / 产品答疑 / 运维专家) reports the
-selected role to `POST /dsh-chatbi-role` before each prompt. The host turns it
-into injected turn context, so the directive never appears in the user's own
-message bubble. The reverse proxy in front of DSH must forward that path to the
-DSH web server; when it does not, the role falls back to `query` and chat still
-works.
+selected role to `POST /dsh-chatbi-role` before each prompt, and also as soon as
+a role is picked. The host turns it into injected turn context, so the directive
+never appears in the user's own message bubble.
+
+When DSH is served under a path prefix (for example `/dsh/`), the browser must
+reach `<prefix>/dsh-chatbi-role`, because the proxy strips the prefix before
+forwarding to DSH. The client tries the page base, then the first path segment,
+then the origin root, and accepts only the endpoint's own `204`; the working URL
+is reused afterwards. The reverse proxy in front of DSH must forward that path to
+the DSH web server. When it does not, the role falls back to `query`, chat still
+works, and the role bar shows a "角色未生效" warning.

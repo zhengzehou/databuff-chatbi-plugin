@@ -1,6 +1,7 @@
 import {
   CHATBI_ROLES,
   DEFAULT_CHATBI_ROLE,
+  findChatbiRole,
   resolveChatbiRole,
 } from '../roles'
 
@@ -45,10 +46,49 @@ const ROLE_PROFILES = CHATBI_ROLES
 
 /** Role currently selected by the hero role bar. */
 let selectedRole: string = DEFAULT_CHATBI_ROLE
+/** True once the user picks a role; the server default never overrides it. */
+let rolePickedByUser = false
+/** Role declared by the auth status endpoint, applied until the user picks. */
+let serverDefaultRole: string | undefined
 
 /** Read the role the composer should report to the host on the next send. */
 export function getSelectedRole(): string {
   return selectedRole
+}
+
+/** Role in force for one hero root: user choice, then server default, then markup. */
+function roleFor(root: Element | undefined): string {
+  if (rolePickedByUser) return selectedRole
+  if (serverDefaultRole) return serverDefaultRole
+  const declared = root?.getAttribute('data-databuff-role')
+  return declared ? resolveChatbiRole(declared).key : selectedRole
+}
+
+/** Reflect the active role on every mounted role bar. */
+function syncRoleBars(): void {
+  for (const root of document.querySelectorAll('[data-phase="hero"]')) {
+    root.setAttribute('data-databuff-role', roleFor(root))
+  }
+  for (const item of document.querySelectorAll<HTMLButtonElement>('[data-databuff-roles] [data-role]')) {
+    item.setAttribute('aria-pressed', String(item.dataset.role === selectedRole))
+  }
+}
+
+/**
+ * Adopt the role declared by `webapi/api/v1/dsh/auth/status` as the default.
+ *
+ * Returns false when the value names no known role, which leaves the existing
+ * default in place. A role the user picked by hand always wins, so a late or
+ * repeated report can never change the selection out from under them.
+ */
+export function applyServerDefaultRole(value: unknown): boolean {
+  const role = findChatbiRole(value)
+  if (!role) return false
+  serverDefaultRole = role.key
+  if (rolePickedByUser) return true
+  selectedRole = role.key
+  syncRoleBars()
+  return true
 }
 
 function setComposerText(root: Element, text: string): void {
@@ -92,7 +132,7 @@ function createRoleBar(root: Element): HTMLElement {
   const bar = document.createElement('div')
   bar.className = 'databuff-role-bar'
   bar.dataset.databuffRoles = ''
-  const selected = resolveChatbiRole(root.getAttribute('data-databuff-role')).key
+  const selected = roleFor(root)
   selectedRole = selected
   root.setAttribute('data-databuff-role', selected)
   for (const role of ROLE_PROFILES) {
@@ -110,6 +150,7 @@ function createRoleBar(root: Element): HTMLElement {
       : null
     const role = button?.dataset.role
     if (!role) return
+    rolePickedByUser = true
     selectedRole = resolveChatbiRole(role).key
     root.setAttribute('data-databuff-role', role)
     for (const item of bar.querySelectorAll<HTMLButtonElement>('[data-role]')) {
@@ -222,7 +263,7 @@ export function mountDataBuffHero(): () => void {
     .databuff-role-bar { display:flex; align-items:center; gap:8px; width:min(var(--dsh-composer-card-max-width),calc(100% - 32px)); margin:0 auto; padding:2px 8px 0; }
     .databuff-role-bar button { display:inline-flex; align-items:center; gap:6px; padding:7px 11px; border:0; border-radius:999px; corner-shape:round; background:rgba(255,255,255,.72); color:#40506a; font-size:12px; white-space:nowrap; cursor:pointer; box-shadow:0 1px 8px rgba(50,70,120,.05); }
     .databuff-role-bar button:hover { background:#edf2ff; color:#3659c8; }
-    .databuff-role-bar button[aria-pressed="true"] { background:#e9edff; color:#294fc2; box-shadow:inset 0 0 0 1px #b9c7ff,0 4px 14px rgba(65,87,190,.12); }
+    .databuff-role-bar button[aria-pressed="true"] { background:#e3e8ff; color:#1f43b4; font-weight:600; box-shadow:inset 0 0 0 2px #4f6fe0,0 6px 18px rgba(41,79,194,.22); }
     .databuff-role-bar span { display:inline-grid; place-items:center; min-width:15px; height:15px; color:#314462; font-size:12px; font-weight:700; }
     @media(max-width:900px){.databuff-capability-flow{grid-template-columns:repeat(4,1fr)}.databuff-capability-card:nth-child(n+5){display:none}.databuff-question-grid{grid-template-columns:1fr}.databuff-hero{width:calc(100% - 24px)}}
   `

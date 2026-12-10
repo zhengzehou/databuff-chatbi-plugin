@@ -1,8 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ADMIN_STORAGE_KEY, isAdminAccessGranted } from '../admin-access'
 import { safeLoginUrl } from '../policy'
-import { CHATBI_ROLE_SYNC_PATH } from '../roles'
-import { getSelectedRole, mountDataBuffHero } from './hero'
+import { roleSyncUrlCandidates } from '../roles'
+import { applyServerDefaultRole, getSelectedRole, mountDataBuffHero } from './hero'
 
 export const name = '@databuff/dsh-plugin-chatbi'
 export const inject = ['conversation', 'layout', 'sessions', 'workspaces', 'uiWorkspace']
@@ -102,33 +102,88 @@ function isChatBiMode(sessions: SessionsStateLike | undefined): boolean {
 }
 /** Read the host identity a submission targets, or '' when the face lacks one. */
 function sessionIdOf(session: unknown): string {
-  const candidate = (session as { sessionId?: unknown } | undefined)?.sessionId
-  return typeof candidate === 'string' ? candidate : ''
+  const candidate = session as {
+    sessionId?: unknown
+    id?: unknown
+    session?: { sessionId?: unknown; id?: unknown }
+  } | undefined
+  for (const value of [
+    candidate?.sessionId,
+    candidate?.id,
+    candidate?.session?.sessionId,
+    candidate?.session?.id,
+  ]) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
 }
 
-/**
- * Report the hero's selected role to the host before the prompt is admitted.
- *
- * The host injects that role as turn context, so the submitted text stays
- * exactly what the user typed. Awaiting the report keeps the role and the
- * prompt in the same order; a lost report degrades to the host's default role.
- */
-async function publishSelectedRole(session: unknown): Promise<void> {
-  const sessionId = sessionIdOf(session)
-  if (!sessionId) return
+/** Session the browser currently shows, used when a submission carries no id. */
+function currentSessionId(ctx: Context): string {
+  const current = getSessions(ctx)?.list?.getSnapshot()?.current
+  return typeof current === 'string' ? current.trim() : ''
+}
+
+/** Endpoint that answered with the plugin's own 204, reused on later turns. */
+let roleSyncEndpoint: string | undefined
+
+async function postRoleReport(url: string, sessionId: string): Promise<boolean> {
   try {
-    const response = await fetch(CHATBI_ROLE_SYNC_PATH, {
+    const response = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       credentials: 'same-origin',
       body: JSON.stringify({ sessionId, role: getSelectedRole() }),
     })
-    if (!response.ok) {
-      console.warn(`DataBuff ChatBI role sync failed with HTTP ${response.status}.`)
-    }
+    // Only the plugin route answers 204. A gateway or SPA fallback answering
+    // 200 with HTML must never count as a delivered role report.
+    if (response.status === 204) return true
+    console.warn(`DataBuff ChatBI role sync at ${url} returned HTTP ${response.status}.`)
   } catch (error) {
-    console.warn('DataBuff ChatBI role sync failed; the host will use its previous or default role.', error)
+    console.warn(`DataBuff ChatBI role sync at ${url} failed.`, error)
   }
+  return false
+}
+
+/**
+ * Report the hero's selected role to the host.
+ *
+ * The host injects that role as turn context, so the submitted text stays
+ * exactly what the user typed. Awaiting the report keeps the role and the
+ * prompt in the same order; a lost report degrades to the host's default role,
+ * so the failure is surfaced on the role bar instead of staying silent.
+ *
+ * `skipped` means no session id was available yet, which is normal while the
+ * hero page has no session: the submission reports the role once one exists.
+ */
+async function publishSelectedRole(sessionId: string): Promise<'skipped' | 'delivered' | 'failed'> {
+  if (!sessionId) return 'skipped'
+  const discovered = roleSyncUrlCandidates(document.baseURI, window.location.pathname)
+  const candidates = roleSyncEndpoint
+    ? [roleSyncEndpoint, ...discovered.filter(url => url !== roleSyncEndpoint)]
+    : discovered
+  for (const url of candidates) {
+    if (await postRoleReport(url, sessionId)) {
+      roleSyncEndpoint = url
+      return 'delivered'
+    }
+  }
+  return 'failed'
+}
+
+/** Tell the user the host never received the role, so the answer may differ. */
+function showRoleSyncWarning(): void {
+  const bar = document.querySelector('[data-databuff-roles]')
+  if (!(bar instanceof HTMLElement)) return
+  let note = bar.querySelector<HTMLElement>('[data-databuff-role-warning]')
+  if (!note) {
+    note = document.createElement('span')
+    note.dataset.databuffRoleWarning = 'true'
+    note.style.cssText = 'color:#b91c1c;font-size:12px;white-space:nowrap;'
+    bar.appendChild(note)
+  }
+  note.textContent = '角色未生效：未能上报到 DSH'
+  window.setTimeout(() => note?.remove(), 8000)
 }
 
 /** Keep the host's per-session role aligned with the hero selection. */
@@ -136,13 +191,33 @@ function installRoleSync(ctx: Context): () => void {
   const conversation = ctx.get?.('conversation') as ConversationTransport | undefined
   if (!conversation || typeof conversation.sendSession !== 'function') return () => {}
 
+  const report = async (session: unknown): Promise<void> => {
+    const sessionId = sessionIdOf(session) || currentSessionId(ctx)
+    if (await publishSelectedRole(sessionId) === 'failed') showRoleSyncWarning()
+  }
+
   const original = conversation.sendSession
   const wrapped: SendSession = async function (this: ConversationTransport, session, text, attachmentIds, mode, signal) {
-    await publishSelectedRole(session)
+    await report(session)
     return original.call(this, session, text, attachmentIds, mode, signal)
   }
   conversation.sendSession = wrapped
+
+  // Report as soon as the role is picked, so the host already knows it before
+  // the first step even when a submission bypasses the wrapper above. This
+  // listener sits on the document, so it runs after the role bar's own handler
+  // has updated the selection.
+  const onRoleClick = (event: Event) => {
+    const target = event.target instanceof Element
+      ? event.target.closest('[data-databuff-roles] [data-role]')
+      : null
+    if (!target) return
+    void report(undefined)
+  }
+  document.addEventListener('click', onRoleClick)
+
   return () => {
+    document.removeEventListener('click', onRoleClick)
     if (conversation.sendSession === wrapped) conversation.sendSession = original
   }
 }
@@ -154,6 +229,19 @@ interface BrowserConfig {
   redirectUrl: string
   authCheckIntervalMs: number
   showTestModeBanner: boolean
+}
+
+/**
+ * Config used when the host injected none, so the server-declared default role
+ * still resolves against the shipping auth status endpoint.
+ */
+const FALLBACK_BROWSER_CONFIG: BrowserConfig = {
+  authRequired: false,
+  authStatusUrl: '/webapi/api/v1/dsh/auth/status',
+  loginUrl: '/databuff/login',
+  redirectUrl: '',
+  authCheckIntervalMs: 60_000,
+  showTestModeBanner: true,
 }
 
 declare global {
@@ -459,8 +547,24 @@ export function redirectToLogin(config: BrowserConfig): void {
   window.location.assign(safeLoginUrl(config.loginUrl, redirectUrl))
 }
 
-export async function checkAuthentication(config: BrowserConfig): Promise<boolean> {
-  if (!config.authRequired) return true
+/** Read the `role` field a deployment may declare, tolerating a `data` wrapper. */
+async function readDeclaredRole(response: Response): Promise<unknown> {
+  try {
+    const payload = await response.json() as unknown
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined
+    const record = payload as { role?: unknown; data?: { role?: unknown } | null }
+    return record.role ?? record.data?.role
+  } catch {
+    // A 2xx body that is not JSON simply declares no role.
+    return undefined
+  }
+}
+
+/** One auth status request, carrying both the login state and the declared role. */
+export async function readAuthStatus(config: BrowserConfig): Promise<{
+  authenticated: boolean
+  role?: unknown
+}> {
   try {
     const response = await fetch(config.authStatusUrl, {
       method: 'GET',
@@ -468,10 +572,27 @@ export async function checkAuthentication(config: BrowserConfig): Promise<boolea
       headers: { Accept: 'application/json' },
       cache: 'no-store',
     })
-    return response.ok
+    if (!response.ok) return { authenticated: false }
+    return { authenticated: true, role: await readDeclaredRole(response) }
   } catch {
-    return false
+    return { authenticated: false }
   }
+}
+
+export async function checkAuthentication(config: BrowserConfig): Promise<boolean> {
+  if (!config.authRequired) return true
+  return (await readAuthStatus(config)).authenticated
+}
+
+/**
+ * Adopt the default role declared by the auth status endpoint.
+ *
+ * Read once at startup: a missing endpoint, a non-JSON body, or a `role` value
+ * that names no known role all leave the existing default (智能问数) in place.
+ */
+async function syncServerDefaultRole(config: BrowserConfig): Promise<void> {
+  const status = await readAuthStatus(config)
+  applyServerDefaultRole(status.role)
 }
 
 export function apply(ctx: Context): void {
@@ -481,6 +602,10 @@ export function apply(ctx: Context): void {
   ctx.effect(() => guardWorkspaceDelete(ctx), 'databuff-chatbi.workspace-delete-guard')
   ctx.effect(() => lockSettingsAndPetEntrances(ctx), 'databuff-chatbi.admin-surface-lock')
   ctx.effect(() => watchChatBiModeEffects(ctx), 'databuff-chatbi.mode-effects')
+
+  // The declared default role is independent of the login check below, so it
+  // is resolved even when the host injected no config or disabled auth.
+  void syncServerDefaultRole(config ?? FALLBACK_BROWSER_CONFIG)
 
   if (window.__DATABUFF_WORKSPACE_LOCKED__ === true) {
     ctx.effect(() => startLockedWorkspace(ctx), 'databuff-chatbi.default-workspace-session')
