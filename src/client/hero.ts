@@ -64,13 +64,21 @@ function roleFor(root: Element | undefined): string {
   return declared ? resolveChatbiRole(declared).key : selectedRole
 }
 
-/** Reflect the active role on every mounted role bar. */
+/** Reflect the active role on every mounted role picker. */
 function syncRoleBars(): void {
   for (const root of document.querySelectorAll('[data-phase="hero"]')) {
     root.setAttribute('data-databuff-role', roleFor(root))
   }
-  for (const item of document.querySelectorAll<HTMLButtonElement>('[data-databuff-roles] [data-role]')) {
-    item.setAttribute('aria-pressed', String(item.dataset.role === selectedRole))
+  const active = resolveChatbiRole(selectedRole)
+  for (const picker of document.querySelectorAll<HTMLElement>('[data-databuff-roles]')) {
+    const trigger = picker.querySelector<HTMLElement>('[data-databuff-role-trigger]')
+    if (trigger) {
+      trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b><i>\u25be</i>`
+      trigger.setAttribute('aria-label', `\u5f53\u524d\u89d2\u8272\uff1a${active.label}`)
+    }
+    for (const item of picker.querySelectorAll<HTMLButtonElement>('[data-role]')) {
+      item.setAttribute('aria-checked', String(item.dataset.role === selectedRole))
+    }
   }
 }
 
@@ -128,36 +136,120 @@ function renderQuestions(panel: HTMLElement, offset: number): void {
   }))
 }
 
-function createRoleBar(root: Element): HTMLElement {
-  const bar = document.createElement('div')
-  bar.className = 'databuff-role-bar'
-  bar.dataset.databuffRoles = ''
+/** Closes whichever picker menu is open, so opening another never stacks menus. */
+let closeOpenMenu: (() => void) | undefined
+
+/** Close any open role menu; used by unmount as well as by the menu itself. */
+export function closeRoleMenu(): void {
+  closeOpenMenu?.()
+}
+
+/**
+ * Toolbar button the role picker follows: the first visible labelled menu
+ * button in the composer (工作区内修改). Icon-only buttons and the hidden
+ * workspace picker are skipped; the caller falls back to the composer stack.
+ */
+function findToolbarAnchor(seat: Element): HTMLElement | undefined {
+  for (const button of seat.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')) {
+    if (button.closest('[data-databuff-roles]')) continue
+    if (!button.textContent?.trim()) continue
+    const style = window.getComputedStyle(button)
+    if (style.display === 'none' || style.visibility === 'hidden') continue
+    if (button.offsetParent === null && style.position !== 'fixed') continue
+    return button
+  }
+  return undefined
+}
+
+/**
+ * Role picker rendered as a composer toolbar control: a trigger showing the
+ * active role plus a menu listing every role. The menu is positioned with fixed
+ * coordinates so the composer's own overflow cannot clip it.
+ */
+function createRolePicker(root: Element): HTMLElement {
+  const picker = document.createElement('div')
+  picker.className = 'databuff-role-picker'
+  picker.dataset.databuffRoles = ''
+
   const selected = roleFor(root)
   selectedRole = selected
   root.setAttribute('data-databuff-role', selected)
+  const active = resolveChatbiRole(selected)
+
+  const trigger = document.createElement('button')
+  trigger.type = 'button'
+  trigger.className = 'databuff-role-trigger'
+  trigger.dataset.databuffRoleTrigger = ''
+  trigger.setAttribute('aria-haspopup', 'menu')
+  trigger.setAttribute('aria-expanded', 'false')
+  trigger.setAttribute('aria-label', `\u5f53\u524d\u89d2\u8272\uff1a${active.label}`)
+  trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b><i>\u25be</i>`
+
+  const menu = document.createElement('div')
+  menu.className = 'databuff-role-menu'
+  menu.setAttribute('role', 'menu')
+  menu.hidden = true
   for (const role of ROLE_PROFILES) {
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.dataset.role = role.key
-    button.dataset.skill = role.skill
-    button.setAttribute('aria-pressed', String(role.key === selected))
-    button.innerHTML = `<span>${role.icon}</span>${role.label}`
-    bar.appendChild(button)
+    const item = document.createElement('button')
+    item.type = 'button'
+    item.dataset.role = role.key
+    item.dataset.skill = role.skill
+    item.setAttribute('role', 'menuitemradio')
+    item.setAttribute('aria-checked', String(role.key === selected))
+    item.innerHTML = `<span>${role.icon}</span>${role.label}`
+    menu.appendChild(item)
   }
-  bar.addEventListener('click', (event) => {
-    const button = event.target instanceof Element
+
+  const onOutside = (event: Event) => {
+    if (event.target instanceof Node && picker.contains(event.target)) return
+    close()
+  }
+  const onKey = (event: Event) => {
+    if (event instanceof KeyboardEvent && event.key === 'Escape') close()
+  }
+  function close(): void {
+    if (menu.hidden) return
+    menu.hidden = true
+    trigger.setAttribute('aria-expanded', 'false')
+    document.removeEventListener('mousedown', onOutside, true)
+    document.removeEventListener('keydown', onKey, true)
+    window.removeEventListener('scroll', close, true)
+    window.removeEventListener('resize', close)
+    if (closeOpenMenu === close) closeOpenMenu = undefined
+  }
+  function open(): void {
+    closeOpenMenu?.()
+    menu.hidden = false
+    trigger.setAttribute('aria-expanded', 'true')
+    const rect = trigger.getBoundingClientRect()
+    menu.style.left = `${Math.round(rect.left)}px`
+    menu.style.top = `${Math.round(rect.bottom + 6)}px`
+    menu.style.minWidth = `${Math.max(136, Math.round(rect.width))}px`
+    document.addEventListener('mousedown', onOutside, true)
+    document.addEventListener('keydown', onKey, true)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    closeOpenMenu = close
+  }
+
+  trigger.addEventListener('click', () => {
+    if (menu.hidden) open()
+    else close()
+  })
+  menu.addEventListener('click', (event) => {
+    const item = event.target instanceof Element
       ? event.target.closest<HTMLButtonElement>('[data-role]')
       : null
-    const role = button?.dataset.role
+    const role = item?.dataset.role
     if (!role) return
     rolePickedByUser = true
     selectedRole = resolveChatbiRole(role).key
-    root.setAttribute('data-databuff-role', role)
-    for (const item of bar.querySelectorAll<HTMLButtonElement>('[data-role]')) {
-      item.setAttribute('aria-pressed', String(item === button))
-    }
+    syncRoleBars()
+    close()
   })
-  return bar
+
+  picker.append(trigger, menu)
+  return picker
 }
 
 function createPanel(root: Element): HTMLElement {
@@ -260,11 +352,18 @@ export function mountDataBuffHero(): () => void {
     .databuff-question span { display:grid; place-items:center; width:23px; height:23px; border-radius:7px; background:#edf2ff; color:#526de8; font-size:12px; }
     .databuff-question b { font-size:13px; font-weight:550; }
     .databuff-question i { color:#8da0bd; font-style:normal; font-size:20px; }
-    .databuff-role-bar { display:flex; align-items:center; gap:8px; width:min(var(--dsh-composer-card-max-width),calc(100% - 32px)); margin:0 auto; padding:2px 8px 0; }
-    .databuff-role-bar button { display:inline-flex; align-items:center; gap:6px; padding:7px 11px; border:0; border-radius:999px; corner-shape:round; background:rgba(255,255,255,.72); color:#40506a; font-size:12px; white-space:nowrap; cursor:pointer; box-shadow:0 1px 8px rgba(50,70,120,.05); }
-    .databuff-role-bar button:hover { background:#edf2ff; color:#3659c8; }
-    .databuff-role-bar button[aria-pressed="true"] { background:#e3e8ff; color:#1f43b4; font-weight:600; box-shadow:inset 0 0 0 2px #4f6fe0,0 6px 18px rgba(41,79,194,.22); }
-    .databuff-role-bar span { display:inline-grid; place-items:center; min-width:15px; height:15px; color:#314462; font-size:12px; font-weight:700; }
+    .databuff-role-picker { position:relative; display:inline-flex; align-items:center; }
+    .databuff-role-trigger { display:inline-flex; align-items:center; gap:6px; padding:5px 9px; border:0; border-radius:8px; background:transparent; color:#40506a; font-size:12px; white-space:nowrap; cursor:pointer; }
+    .databuff-role-trigger:hover { background:#edf2ff; color:#3659c8; }
+    .databuff-role-trigger span { display:inline-grid; place-items:center; min-width:15px; height:15px; color:#314462; font-size:12px; font-weight:700; }
+    .databuff-role-trigger b { color:#1f43b4; font-weight:600; }
+    .databuff-role-trigger i { color:#8da0bd; font-style:normal; font-size:10px; }
+    .databuff-role-menu { position:fixed; z-index:2147483000; display:grid; gap:2px; min-width:136px; padding:4px; border:1px solid #dce3f2; border-radius:10px; background:#fff; box-shadow:0 10px 28px rgba(45,62,100,.16); }
+    .databuff-role-menu[hidden] { display:none; }
+    .databuff-role-menu button { display:flex; align-items:center; gap:8px; padding:7px 10px; border:0; border-radius:7px; background:transparent; color:#283953; font-size:12px; text-align:left; white-space:nowrap; cursor:pointer; }
+    .databuff-role-menu button:hover { background:#edf2ff; color:#3659c8; }
+    .databuff-role-menu button[aria-checked="true"] { background:#e3e8ff; color:#1f43b4; font-weight:600; box-shadow:inset 0 0 0 1px #4f6fe0; }
+    .databuff-role-menu span { display:inline-grid; place-items:center; min-width:15px; height:15px; color:#314462; font-size:12px; font-weight:700; }
     @media(max-width:900px){.databuff-capability-flow{grid-template-columns:repeat(4,1fr)}.databuff-capability-card:nth-child(n+5){display:none}.databuff-question-grid{grid-template-columns:1fr}.databuff-hero{width:calc(100% - 24px)}}
   `
   document.head.appendChild(style)
@@ -277,8 +376,11 @@ export function mountDataBuffHero(): () => void {
         seat.parentElement?.insertBefore(createPanel(root), seat)
       }
       const stack = seat.firstElementChild
-      if (stack instanceof HTMLElement && !stack.querySelector('[data-databuff-roles]')) {
-        stack.appendChild(createRoleBar(root))
+      if (!seat.querySelector('[data-databuff-roles]')) {
+        const picker = createRolePicker(root)
+        const anchor = findToolbarAnchor(seat)
+        if (anchor?.parentElement) anchor.parentElement.insertBefore(picker, anchor.nextSibling)
+        else if (stack instanceof HTMLElement) stack.appendChild(picker)
       }
     }
     for (const root of document.querySelectorAll('[data-phase="hero"]')) {
@@ -293,7 +395,11 @@ export function mountDataBuffHero(): () => void {
       if (!panel.closest('[data-phase="hero"]')) panel.remove()
     }
     for (const roles of document.querySelectorAll('[data-databuff-roles]')) {
-      if (!roles.closest('[data-phase="hero"]')) roles.remove()
+      if (!roles.closest('[data-phase="hero"]')) {
+        // A removed picker must not leave its document-level listeners behind.
+        closeRoleMenu()
+        roles.remove()
+      }
     }
   }
   const observer = new MutationObserver(sync)
@@ -301,6 +407,7 @@ export function mountDataBuffHero(): () => void {
   sync()
   return () => {
     observer.disconnect()
+    closeRoleMenu()
     style.remove()
     document.querySelectorAll('[data-databuff-hero]').forEach(node => node.remove())
     document.querySelectorAll('[data-databuff-roles]').forEach(node => node.remove())
