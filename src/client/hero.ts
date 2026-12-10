@@ -145,21 +145,118 @@ export function closeRoleMenu(): void {
 }
 
 /**
- * Toolbar button the role picker follows: the first visible labelled menu
- * button in the composer (工作区内修改). Icon-only buttons and the hidden
- * workspace picker are skipped; the caller falls back to the composer stack.
+ * Labels of the workspace-permission control the picker should follow.
+ *
+ * The host renders it in the composer's left group; matching its text keeps the
+ * picker beside it regardless of which element type or aria wiring it uses.
+ */
+const TOOLBAR_ANCHOR_LABELS = ['工作区内修改', 'Workspace']
+
+/** Element shapes the host uses for composer toolbar controls. */
+const CONTROL_SELECTOR = 'button,[role="button"],[role="combobox"],[role="menuitem"],[aria-haspopup]'
+
+/**
+ * Host slot wrapping the workspace-permission control (访问模式 / 工作区内修改).
+ *
+ * The host renders it as `<div data-slot="conversation.input.permission">`
+ * inside the composer's mode group, next to the plan slot, and positions its
+ * own menu through the `anchor-name` on the trigger wrapper inside. Anchoring on
+ * the slot keeps the picker a sibling of the control rather than a descendant of
+ * that wrapper.
+ */
+const TOOLBAR_ANCHOR_SLOT = '[data-slot="conversation.input.permission"]'
+
+/** True when the element is rendered and not hidden by the hero styles. */
+function isVisible(element: HTMLElement): boolean {
+  const style = window.getComputedStyle(element)
+  if (style.display === 'none' || style.visibility === 'hidden') return false
+  return element.offsetParent !== null || style.position === 'fixed'
+}
+
+/** True when `element` carries text beyond the anchor labels (icons aside). */
+function hasForeignText(element: HTMLElement): boolean {
+  let text = element.textContent ?? ''
+  for (const label of TOOLBAR_ANCHOR_LABELS) text = text.split(label).join(' ')
+  return /[\p{L}\p{N}]/u.test(text)
+}
+
+/**
+ * Toolbar control the role picker follows.
+ *
+ * The composer mixes icon-only buttons, labelled controls and controls that are
+ * plain elements rather than `button[aria-haspopup="menu"]`, so the anchor is
+ * resolved by label first: the deepest visible element carrying the workspace
+ * label is the control itself, its ancestors merely contain it. Without a label
+ * match the picker falls back to the first visible control carrying text.
+ * Anchoring on `aria-haspopup` alone lands on the model selector on the right.
  */
 function findToolbarAnchor(seat: Element): HTMLElement | undefined {
-  for (const button of seat.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')) {
-    if (button.closest('[data-databuff-roles]')) continue
-    if (!button.textContent?.trim()) continue
-    const style = window.getComputedStyle(button)
-    if (style.display === 'none' || style.visibility === 'hidden') continue
-    if (button.offsetParent === null && style.position !== 'fixed') continue
-    return button
+  const depth = (element: HTMLElement): number => {
+    let level = 0
+    for (let node = element.parentElement; node && node !== seat; node = node.parentElement) level += 1
+    return level
   }
-  return undefined
+  const labelled = Array.from(seat.querySelectorAll<HTMLElement>('*')).filter(element => (
+    !element.closest('[data-databuff-roles]')
+    && isVisible(element)
+    && TOOLBAR_ANCHOR_LABELS.some(label => element.textContent?.includes(label))
+  ))
+  if (labelled.length) {
+    const deepest = labelled.reduce((current, element) => (
+      depth(element) > depth(current) ? element : current
+    ))
+    // 文字可能包在控件内部的 span 里，回到真正的控件上再插入
+    const control = deepest.closest<HTMLElement>(CONTROL_SELECTOR)
+    return control && seat.contains(control) ? control : deepest
+  }
+  return Array.from(seat.querySelectorAll<HTMLElement>(CONTROL_SELECTOR)).find(control => (
+    !control.closest('[data-databuff-roles]')
+    && Boolean(control.textContent?.trim())
+    && isVisible(control)
+  ))
 }
+
+/**
+ * Insert `node` as a sibling right after the control the anchor belongs to.
+ *
+ * The anchor is often an inner span, and the control may be a plain element or
+ * sit inside a single-child wrapper, so the target climbs every ancestor that
+ * still belongs to that one control: it stops at the toolbar row, recognised by
+ * a sibling control, foreign text or a wide child list. Nesting the picker
+ * inside the control would make its clicks toggle the control instead.
+ */
+function insertAfterControl(seat: Element, anchor: HTMLElement, node: HTMLElement): boolean {
+  let target = anchor
+  for (let parent = target.parentElement; parent && parent !== seat; parent = target.parentElement) {
+    const holdsOtherControl = Array.from(parent.querySelectorAll<HTMLElement>(CONTROL_SELECTOR))
+      .some(control => control !== target && !control.contains(target))
+    if (holdsOtherControl || parent.childElementCount > 4 || hasForeignText(parent)) break
+    target = parent
+  }
+  const parent = target.parentElement
+  if (!parent) return false
+  parent.insertBefore(node, target.nextSibling)
+  return true
+}
+
+/**
+ * Place the picker right after the workspace-permission control.
+ *
+ * The host slot is authoritative; the label heuristic covers hosts that render
+ * the control without it, and the composer stack is the last resort so the
+ * picker never disappears.
+ */
+function placeRolePicker(seat: Element, picker: HTMLElement, stack: Element | null): void {
+  const slot = seat.querySelector<HTMLElement>(TOOLBAR_ANCHOR_SLOT)
+  if (slot?.parentElement) {
+    slot.parentElement.insertBefore(picker, slot.nextSibling)
+    return
+  }
+  const anchor = findToolbarAnchor(seat)
+  if (anchor && insertAfterControl(seat, anchor, picker)) return
+  if (stack instanceof HTMLElement) stack.appendChild(picker)
+}
+
 
 /**
  * Role picker rendered as a composer toolbar control: a trigger showing the
@@ -377,10 +474,7 @@ export function mountDataBuffHero(): () => void {
       }
       const stack = seat.firstElementChild
       if (!seat.querySelector('[data-databuff-roles]')) {
-        const picker = createRolePicker(root)
-        const anchor = findToolbarAnchor(seat)
-        if (anchor?.parentElement) anchor.parentElement.insertBefore(picker, anchor.nextSibling)
-        else if (stack instanceof HTMLElement) stack.appendChild(picker)
+        placeRolePicker(seat, createRolePicker(root), stack)
       }
     }
     for (const root of document.querySelectorAll('[data-phase="hero"]')) {
