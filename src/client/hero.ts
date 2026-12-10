@@ -217,44 +217,50 @@ function findToolbarAnchor(seat: Element): HTMLElement | undefined {
 }
 
 /**
- * Insert `node` as a sibling right after the control the anchor belongs to.
+ * Resolve the element the picker should sit after, and climb wrappers that hold
+ * nothing else.
  *
  * The anchor is often an inner span, and the control may be a plain element or
  * sit inside a single-child wrapper, so the target climbs every ancestor that
  * still belongs to that one control: it stops at the toolbar row, recognised by
  * a sibling control, foreign text or a wide child list. Nesting the picker
- * inside the control would make its clicks toggle the control instead.
+ * inside the control would make its clicks toggle the control instead. The
+ * host's slot is already the right target and must not be climbed past.
  */
-function insertAfterControl(seat: Element, anchor: HTMLElement, node: HTMLElement): boolean {
+function placementTarget(seat: Element, anchor: HTMLElement): HTMLElement {
   let target = anchor
+  if (target.matches(TOOLBAR_ANCHOR_SLOT)) return target
   for (let parent = target.parentElement; parent && parent !== seat; parent = target.parentElement) {
     const holdsOtherControl = Array.from(parent.querySelectorAll<HTMLElement>(CONTROL_SELECTOR))
       .some(control => control !== target && !control.contains(target))
     if (holdsOtherControl || parent.childElementCount > 4 || hasForeignText(parent)) break
     target = parent
   }
-  const parent = target.parentElement
-  if (!parent) return false
-  parent.insertBefore(node, target.nextSibling)
-  return true
+  return target
 }
 
 /**
- * Place the picker right after the workspace-permission control.
+ * Place the picker right after the workspace-permission control, moving it if
+ * the anchor only appears later.
  *
- * The host slot is authoritative; the label heuristic covers hosts that render
- * the control without it, and the composer stack is the last resort so the
- * picker never disappears.
+ * The host renders its toolbar after the plugin mounts, so the first sync often
+ * has no anchor and the picker ends up in the composer stack. Every subsequent
+ * sync re-resolves the anchor and relocates the existing picker; the no-op check
+ * keeps that from looping. The composer stack is the last resort so the picker
+ * never disappears.
  */
 function placeRolePicker(seat: Element, picker: HTMLElement, stack: Element | null): void {
   const slot = seat.querySelector<HTMLElement>(TOOLBAR_ANCHOR_SLOT)
-  if (slot?.parentElement) {
-    slot.parentElement.insertBefore(picker, slot.nextSibling)
+  const anchor = slot ?? findToolbarAnchor(seat)
+  if (!anchor) {
+    if (stack instanceof HTMLElement && !picker.parentElement) stack.appendChild(picker)
     return
   }
-  const anchor = findToolbarAnchor(seat)
-  if (anchor && insertAfterControl(seat, anchor, picker)) return
-  if (stack instanceof HTMLElement) stack.appendChild(picker)
+  const target = placementTarget(seat, anchor)
+  const parent = target.parentElement
+  if (!parent) return
+  if (picker.parentElement === parent && picker.previousElementSibling === target) return
+  parent.insertBefore(picker, target.nextSibling)
 }
 
 
@@ -473,7 +479,11 @@ export function mountDataBuffHero(): () => void {
         seat.parentElement?.insertBefore(createPanel(root), seat)
       }
       const stack = seat.firstElementChild
-      if (!seat.querySelector('[data-databuff-roles]')) {
+      const mounted = seat.querySelector('[data-databuff-roles]')
+      if (mounted instanceof HTMLElement) {
+        // 宿主工具栏可能晚于插件挂载，锚点出现后把选择器搬到正确位置
+        placeRolePicker(seat, mounted, stack)
+      } else {
         placeRolePicker(seat, createRolePicker(root), stack)
       }
     }
