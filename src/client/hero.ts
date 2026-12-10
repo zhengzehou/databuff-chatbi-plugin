@@ -73,7 +73,8 @@ function syncRoleBars(): void {
   for (const picker of document.querySelectorAll<HTMLElement>('[data-databuff-roles]')) {
     const trigger = picker.querySelector<HTMLElement>('[data-databuff-role-trigger]')
     if (trigger) {
-      trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b><i>\u25be</i>`
+      const expanded = trigger.getAttribute('aria-expanded') === 'true'
+      trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b><i>${roleChevron(expanded ? 'up' : 'down')}</i>`
       trigger.setAttribute('aria-label', `\u5f53\u524d\u89d2\u8272\uff1a${active.label}`)
     }
     for (const item of picker.querySelectorAll<HTMLButtonElement>('[data-role]')) {
@@ -265,6 +266,36 @@ function placeRolePicker(seat: Element, picker: HTMLElement, stack: Element | nu
 
 
 /**
+ * Put the menu directly above its trigger, falling back below when the viewport
+ * top does not leave room. Fixed coordinates keep it out of the composer's
+ * overflow clip, and the measured height keeps the gap constant at 6px.
+ */
+function placeRoleMenu(menu: HTMLElement, trigger: HTMLElement): void {
+  const rect = trigger.getBoundingClientRect()
+  menu.style.left = `${Math.round(rect.left)}px`
+  menu.style.minWidth = `${Math.max(136, Math.round(rect.width))}px`
+  const above = rect.top - menu.offsetHeight - 6
+  menu.style.top = `${Math.round(above >= 8 ? above : rect.bottom + 6)}px`
+}
+
+/**
+ * Chevron markup copied from the host's workspace-permission control.
+ *
+ * Both icons come from the DSH sprite already loaded on the page, so the picker
+ * uses the exact same 14px outline glyph and colour as 工作区内修改.
+ */
+function roleChevron(direction: 'up' | 'down'): string {
+  const icon = `dsw-icon-chevron-${direction}-outline-regular`
+  return `<svg width="14" height="14" data-icon="${icon}" aria-hidden="true"><use href="#${icon}"></use></svg>`
+}
+
+/** Point the trigger chevron at the side the menu opens from. */
+function setRoleChevron(trigger: HTMLElement, expanded: boolean): void {
+  const chevron = trigger.querySelector('i')
+  if (chevron) chevron.innerHTML = roleChevron(expanded ? 'up' : 'down')
+}
+
+/**
  * Role picker rendered as a composer toolbar control: a trigger showing the
  * active role plus a menu listing every role. The menu is positioned with fixed
  * coordinates so the composer's own overflow cannot clip it.
@@ -286,7 +317,7 @@ function createRolePicker(root: Element): HTMLElement {
   trigger.setAttribute('aria-haspopup', 'menu')
   trigger.setAttribute('aria-expanded', 'false')
   trigger.setAttribute('aria-label', `\u5f53\u524d\u89d2\u8272\uff1a${active.label}`)
-  trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b><i>\u25be</i>`
+  trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b><i>${roleChevron('down')}</i>`
 
   const menu = document.createElement('div')
   menu.className = 'databuff-role-menu'
@@ -314,6 +345,7 @@ function createRolePicker(root: Element): HTMLElement {
     if (menu.hidden) return
     menu.hidden = true
     trigger.setAttribute('aria-expanded', 'false')
+    setRoleChevron(trigger, false)
     document.removeEventListener('mousedown', onOutside, true)
     document.removeEventListener('keydown', onKey, true)
     window.removeEventListener('scroll', close, true)
@@ -324,10 +356,8 @@ function createRolePicker(root: Element): HTMLElement {
     closeOpenMenu?.()
     menu.hidden = false
     trigger.setAttribute('aria-expanded', 'true')
-    const rect = trigger.getBoundingClientRect()
-    menu.style.left = `${Math.round(rect.left)}px`
-    menu.style.top = `${Math.round(rect.bottom + 6)}px`
-    menu.style.minWidth = `${Math.max(136, Math.round(rect.width))}px`
+    setRoleChevron(trigger, true)
+    placeRoleMenu(menu, trigger)
     document.addEventListener('mousedown', onOutside, true)
     document.addEventListener('keydown', onKey, true)
     window.addEventListener('scroll', close, true)
@@ -460,7 +490,8 @@ export function mountDataBuffHero(): () => void {
     .databuff-role-trigger:hover { background:#edf2ff; color:#3659c8; }
     .databuff-role-trigger span { display:inline-grid; place-items:center; min-width:15px; height:15px; color:#314462; font-size:12px; font-weight:700; }
     .databuff-role-trigger b { color:#1f43b4; font-weight:600; }
-    .databuff-role-trigger i { color:#8da0bd; font-style:normal; font-size:10px; }
+    .databuff-role-trigger i { display:inline-flex; color:#adb2b8; font-style:normal; }
+    .databuff-role-trigger i svg { display:block; }
     .databuff-role-menu { position:fixed; z-index:2147483000; display:grid; gap:2px; min-width:136px; padding:4px; border:1px solid #dce3f2; border-radius:10px; background:#fff; box-shadow:0 10px 28px rgba(45,62,100,.16); }
     .databuff-role-menu[hidden] { display:none; }
     .databuff-role-menu button { display:flex; align-items:center; gap:8px; padding:7px 10px; border:0; border-radius:7px; background:transparent; color:#283953; font-size:12px; text-align:left; white-space:nowrap; cursor:pointer; }
