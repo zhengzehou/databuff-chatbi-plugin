@@ -10,6 +10,7 @@ import {
   isAllowedTool,
 } from './policy'
 import { registerReportTool } from './report'
+import { closeRoleStore, createRoleStore } from './role-store'
 import {
   CHATBI_ROLE_SOURCE_KIND,
   CHATBI_ROLE_SYNC_PATH,
@@ -130,10 +131,8 @@ const ROLE_SYNC_MAX_SESSIONS = 1024
 const roleBySession = new Map<string, string>()
 let roleSyncRouteRegistered = false
 
-/** Remember one session's role, evicting the oldest entry past the bound. */
-function rememberRole(sessionId: string, roleKey: string): void {
-  roleBySession.delete(sessionId)
-  roleBySession.set(sessionId, roleKey)
+/** Keep the in-memory fallback bounded; the role store owns the actual write. */
+function trimRoleMemory(): void {
   while (roleBySession.size > ROLE_SYNC_MAX_SESSIONS) {
     const oldest = roleBySession.keys().next()
     if (oldest.done) break
@@ -171,13 +170,37 @@ async function readJsonBody(req: IncomingMessage): Promise<JsonBodyResult> {
  */
 function registerRoleSyncRoute(ctx: Context): void {
   if (roleSyncRouteRegistered) return
+  const store = createRoleStore(ctx, roleBySession)
   ctx.effect(() => {
     const dispose = ctx.webServer.register({
       kind: 'exact',
       path: CHATBI_ROLE_SYNC_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
+        // GET: the browser reads a session's bound role once on entering it.
+        // A missing record is a normal 404, not a server error.
+        if (req.method === 'GET') {
+          const requestUrl = new URL(req.url ?? '/', 'http://localhost')
+          const sessionId = requestUrl.searchParams.get('sessionId')?.trim() ?? ''
+          if (!sessionId) {
+            res.writeHead(400, { 'cache-control': 'no-store' })
+            res.end()
+            return
+          }
+          const role = await store.get(sessionId)
+          if (!role) {
+            res.writeHead(404, { 'cache-control': 'no-store' })
+            res.end()
+            return
+          }
+          res.writeHead(200, {
+            'cache-control': 'no-store',
+            'content-type': 'application/json; charset=utf-8',
+          })
+          res.end(JSON.stringify({ sessionId, role }))
+          return
+        }
         if (req.method !== 'POST') {
-          res.writeHead(405, { allow: 'POST', 'content-type': 'text/plain' })
+          res.writeHead(405, { allow: 'GET, POST', 'content-type': 'text/plain' })
           res.end('method not allowed')
           return
         }
@@ -199,7 +222,8 @@ function registerRoleSyncRoute(ctx: Context): void {
           res.end('invalid role payload')
           return
         }
-        rememberRole(payload.sessionId, payload.role.key)
+        await store.set(payload.sessionId, payload.role.key)
+        trimRoleMemory()
         res.writeHead(204, { 'cache-control': 'no-store' })
         res.end()
       },
@@ -207,6 +231,7 @@ function registerRoleSyncRoute(ctx: Context): void {
     roleSyncRouteRegistered = true
     return () => {
       roleSyncRouteRegistered = false
+      void closeRoleStore()
       dispose()
     }
   }, 'databuff-chatbi.role-sync-route')
@@ -220,11 +245,12 @@ function registerRoleSyncRoute(ctx: Context): void {
  * client as a collapsible context row rather than as user-visible text.
  */
 function registerRoleContextInjection(ctx: Context): () => void {
+  const store = createRoleStore(ctx, roleBySession)
   return ctx.on('agent/pre-step', async ({ agent, step, signal }, next) => {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
     if (decision.messages.length === 0) return decision
-    const role = resolveChatbiRole(roleBySession.get(String(agent.id)))
+    const role = resolveChatbiRole(await store.get(String(agent.id)))
     return {
       ...decision,
       messages: [

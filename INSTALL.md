@@ -131,3 +131,11 @@ then the origin root, and accepts only the endpoint's own `204`; the working URL
 is reused afterwards. The reverse proxy in front of DSH must forward that path to
 the DSH web server. When it does not, the role falls back to `query`, chat still
 works, and the role bar shows a "角色未生效" warning.
+
+The chosen role is bound to the session, not to the page: it is persisted by
+`sessionId` and read back **once** on entering the session via
+`GET /dsh-chatbi-role?sessionId=<id>`. The server stores it in the `dsh-db` KV
+backend when `dsh-storage-db` is installed and registered, and falls back to an
+in-process map otherwise (with a localStorage mirror in the browser), so a page
+reload or node switch keeps the same role. The role bar becomes read-only once
+the session starts. No extra configuration is required for the fallback.

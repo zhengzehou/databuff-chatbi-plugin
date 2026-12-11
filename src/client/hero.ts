@@ -50,14 +50,45 @@ let selectedRole: string = DEFAULT_CHATBI_ROLE
 let rolePickedByUser = false
 /** Role declared by the auth status endpoint, applied until the user picks. */
 let serverDefaultRole: string | undefined
+/**
+ * Role restored from the current session's persisted binding.
+ *
+ * Once set it outranks every other default: a session is created with one role
+ * and must keep showing it across reloads and node switches, regardless of a
+ * later auth-status report.
+ */
+let sessionRole: string | undefined
 
 /** Read the role the composer should report to the host on the next send. */
 export function getSelectedRole(): string {
   return selectedRole
 }
 
-/** Role in force for one hero root: user choice, then server default, then markup. */
+/** Drop the previous session's binding when entering a different session. */
+export function clearSessionRole(): void {
+  sessionRole = undefined
+}
+
+/**
+ * Apply the role bound to the session being entered.
+ *
+ * Called once when a ChatBI session becomes active. The picker is already
+ * locked in that phase, so this only updates the read-only badge; it never
+ * reopens switching.
+ */
+export function applySessionRole(value: unknown): boolean {
+  const role = findChatbiRole(value)
+  if (!role) return false
+  sessionRole = role.key
+  selectedRole = role.key
+  rolePickedByUser = true
+  syncRoleBars()
+  return true
+}
+
+/** Role in force for one hero root: session binding, then user choice, server default, markup. */
 function roleFor(root: Element | undefined): string {
+  if (sessionRole) return sessionRole
   if (rolePickedByUser) return selectedRole
   if (serverDefaultRole) return serverDefaultRole
   const declared = root?.getAttribute('data-databuff-role')

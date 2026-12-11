@@ -1,8 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ADMIN_STORAGE_KEY, isAdminAccessGranted } from '../admin-access'
 import { safeLoginUrl } from '../policy'
-import { roleSyncUrlCandidates } from '../roles'
-import { applyServerDefaultRole, getSelectedRole, mountDataBuffHero } from './hero'
+import { findChatbiRole, roleSyncUrlCandidates } from '../roles'
+import { applyServerDefaultRole, applySessionRole, clearSessionRole, getSelectedRole, mountDataBuffHero } from './hero'
 
 export const name = '@databuff/dsh-plugin-chatbi'
 export const inject = ['conversation', 'layout', 'sessions', 'workspaces', 'uiWorkspace']
@@ -186,6 +186,88 @@ function showRoleSyncWarning(): void {
   window.setTimeout(() => note?.remove(), 8000)
 }
 
+/** Browser-local fallback, used when the server has no database to read back. */
+const ROLE_STORAGE_PREFIX = 'databuff-chatbi-role:'
+const ROLE_STORAGE_LAST = `${ROLE_STORAGE_PREFIX}last`
+
+function readLocalRole(sessionId: string): string | undefined {
+  const keys = sessionId
+    ? [`${ROLE_STORAGE_PREFIX}${sessionId}`, ROLE_STORAGE_LAST]
+    : [ROLE_STORAGE_LAST]
+  for (const key of keys) {
+    try {
+      const value = window.localStorage.getItem(key)
+      if (value) return value
+    } catch {
+      // localStorage may be disabled in private mode; the next tier still applies.
+    }
+  }
+  return undefined
+}
+
+function writeLocalRole(sessionId: string, role: string): void {
+  try {
+    window.localStorage.setItem(ROLE_STORAGE_LAST, role)
+    if (sessionId) window.localStorage.setItem(`${ROLE_STORAGE_PREFIX}${sessionId}`, role)
+  } catch {
+    // A failed local write must never break the primary server report.
+  }
+}
+
+/** Read the session's bound role back from the server's role-sync endpoint. */
+async function fetchRoleFromServer(sessionId: string): Promise<string | undefined> {
+  for (const url of roleSyncUrlCandidates(document.baseURI, window.location.pathname)) {
+    try {
+      const response = await fetch(`${url}?sessionId=${encodeURIComponent(sessionId)}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+      if (!response.ok) continue
+      const payload = await response.json() as { role?: unknown }
+      const role = findChatbiRole(payload.role)
+      if (role) return role.key
+    } catch {
+      // A candidate that is unreachable or returns non-JSON is simply skipped.
+    }
+  }
+  return undefined
+}
+
+/**
+ * Restore a session role exactly once, on entry.
+ *
+ * The server reads its database (or its in-memory fallback) for us; the browser
+ * only falls back to localStorage when that read yields nothing. Once applied,
+ * the role bar is already read-only in the active phase and cannot change.
+ */
+async function restoreSessionRole(sessionId: string): Promise<void> {
+  const role = await fetchRoleFromServer(sessionId)
+    ?? findChatbiRole(readLocalRole(sessionId))?.key
+  if (role) applySessionRole(role)
+}
+
+/** Read each ChatBI session's role once when it becomes the active session. */
+function restoreRoleOnSessionEnter(ctx: Context): () => void {
+  const sessions = getSessions(ctx)
+  if (!sessions?.list) return () => {}
+  const restored = new Set<string>()
+  const sync = () => {
+    const current = sessions.list?.getSnapshot()?.current
+    const sessionId = typeof current === 'string' ? current.trim() : ''
+    if (!sessionId || restored.has(sessionId)) return
+    if (!isChatBiMode(sessions)) return
+    restored.add(sessionId)
+    // A different session may have a different bound role; drop the previous
+    // binding before reading this one back.
+    clearSessionRole()
+    void restoreSessionRole(sessionId)
+  }
+  const unsubscribe = sessions.list.subscribe(sync)
+  sync()
+  return unsubscribe
+}
+
 /** Keep the host's per-session role aligned with the hero selection. */
 function installRoleSync(ctx: Context): () => void {
   const conversation = ctx.get?.('conversation') as ConversationTransport | undefined
@@ -193,6 +275,10 @@ function installRoleSync(ctx: Context): () => void {
 
   const report = async (session: unknown): Promise<void> => {
     const sessionId = sessionIdOf(session) || currentSessionId(ctx)
+    const role = getSelectedRole()
+    // Always mirror to local storage: when the server has no database the
+    // browser still has a durable binding to read back after a reload.
+    writeLocalRole(sessionId, role)
     if (await publishSelectedRole(sessionId) === 'failed') showRoleSyncWarning()
   }
 
@@ -212,6 +298,9 @@ function installRoleSync(ctx: Context): () => void {
       ? event.target.closest('[data-databuff-roles] [data-role]')
       : null
     if (!target) return
+    // Persist immediately on pick, before any session exists, so a reload
+    // during the hero phase still reopens with the same role.
+    writeLocalRole('', getSelectedRole())
     void report(undefined)
   }
   document.addEventListener('click', onRoleClick)
@@ -602,6 +691,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => guardWorkspaceDelete(ctx), 'databuff-chatbi.workspace-delete-guard')
   ctx.effect(() => lockSettingsAndPetEntrances(ctx), 'databuff-chatbi.admin-surface-lock')
   ctx.effect(() => watchChatBiModeEffects(ctx), 'databuff-chatbi.mode-effects')
+  ctx.effect(() => restoreRoleOnSessionEnter(ctx), 'databuff-chatbi.session-role-restore')
 
   // The declared default role is independent of the login check below, so it
   // is resolved even when the host injected no config or disabled auth.

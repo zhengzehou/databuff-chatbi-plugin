@@ -261,6 +261,19 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 - 只有通过 `cordis.patch.yml` 启动（同时加载 profile 作用域与 preset 作用域的插件行）
   时角色注入才完整；缺少 profile 作用域那一行时，端点不存在，行为同上降级。
 
+**角色与会话绑定（刷新/切节点不变）**：角色在会话创建时确定，之后绑定到该会话。
+浏览器上报时同时把 `sessionId → 角色` 写入存储，服务端按以下顺序选择存储后端：
+
+1. 探测到 `dsh-storage-db` 已注册 `dsh-db` KV 后端时，写入其 KV 表（unit
+   `databuff-chatbi-role`，表 `roles`）；进程重启后仍可读回。
+2. 没有该后端（未安装数据库插件、尚未注册、或读写抛错）时，自动回退到进程内
+   Map；浏览器端另有 localStorage 兜底，因此刷新页面后角色依旧保持。
+
+进入会话时浏览器通过 `GET /dsh-chatbi-role?sessionId=<id>` **只读回一次**，
+用返回的角色覆盖默认值；服务端每轮注入也从同一份存储读取。会话开始后角色条
+变为只读（不显示下拉箭头、不可切换），切换节点或刷新都不会改变该会话的角色。
+切换到另一个会话时会重新读取那一个会话绑定的角色。
+
 ## 鉴权说明
 
 `DATABUFF_AUTH_REQUIRED=false` 只跳过 DSH 页面登录检查。以下限制始终生效：
