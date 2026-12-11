@@ -238,10 +238,14 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 保持原有默认值 `query`（智能问数）。**用户手动点选过角色后不再被覆盖**；该请求只在
 启动时发一次，与登录态轮询互不影响（鉴权关闭时同样会读一次）。
 
-选定角色后，浏览器在提交消息前把角色上报给 DSH 宿主：
+选定角色后，浏览器把角色上报给 DSH 宿主：
 
-- `POST /dsh-chatbi-role`，请求体 `{"sessionId": "<session id>", "role": "<role key>"}`；
-  该端点在 profile 作用域注册，只接受 POST，请求体超过 2 KB 时忽略。
+- `GET /dsh-chatbi-role?sessionId=<session id>&role=<role key>`，成功返回 204（无响应体）。
+  用 GET 是为了方便在浏览器地址栏直接测试；`role` 也接受中文角色名。
+- **去重**：同一个 `sessionId` + 角色只上报一次，不再每次发消息都请求；切换角色或
+  切到另一个会话才会产生新的上报。携带可读的 query，没有请求体大小限制。
+- `POST /dsh-chatbi-role`（请求体 `{"sessionId": "...", "role": "..."}`）仍保留兼容，
+  同样返回 204；该端点在 profile 作用域注册。
 
 宿主在每轮的第一个 step 通过 DSH 的上下文注入通道（`agent/pre-step`）写入一条
 `user/message`，其 `source.kind` 为 `databuff-role`、`form` 为 `notice`。模型能读到
@@ -269,10 +273,14 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 2. 没有该后端（未安装数据库插件、尚未注册、或读写抛错）时，自动回退到进程内
    Map；浏览器端另有 localStorage 兜底，因此刷新页面后角色依旧保持。
 
-进入会话时浏览器通过 `GET /dsh-chatbi-role?sessionId=<id>` **只读回一次**，
-用返回的角色覆盖默认值；服务端每轮注入也从同一份存储读取。会话开始后角色条
-变为只读（不显示下拉箭头、不可切换），切换节点或刷新都不会改变该会话的角色。
-切换到另一个会话时会重新读取那一个会话绑定的角色。
+**读回只发生在刷新页面时**：浏览器把最后一次上报的 `sessionId` 存在 localStorage
+（`databuff-chatbi-role:lastSessionId`），页面加载后用它请求一次
+`GET /dsh-chatbi-role?sessionId=<id>`（不带 `role` 即读回），用返回的角色覆盖默认值；
+服务端每轮注入也从同一份存储读取。若服务端没有记录（如仅内存后端且进程重启），
+则回退读 localStorage 里缓存的 `sessionId → 角色`。
+
+除刷新外不再发读回请求：切换会话、切换节点都用已缓存的角色，不作网络请求。
+会话开始后角色条变为只读（不显示下拉箭头、不可切换），角色在该会话内保持不变。
 
 ## 鉴权说明
 

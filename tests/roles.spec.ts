@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { findChatbiRole, parseChatbiRoleSyncPayload, roleSyncUrlCandidates } from '../src/roles'
+import {
+  findChatbiRole,
+  parseChatbiRoleSyncPayload,
+  parseRoleQuery,
+  roleSyncUrlCandidates,
+} from '../src/roles'
 
 describe('role sync payload validation', () => {
   it('accepts a known role and trims the session id', () => {
@@ -15,6 +20,23 @@ describe('role sync payload validation', () => {
   it('rejects non-object payloads', () => {
     expect(parseChatbiRoleSyncPayload(null)).toBeUndefined()
     expect(parseChatbiRoleSyncPayload([])).toBeUndefined()
+  })
+})
+
+describe('GET role report query', () => {
+  it('accepts a session id plus a role key', () => {
+    expect(parseRoleQuery(' session-1 ', 'operations'))
+      .toMatchObject({ sessionId: 'session-1', role: { key: 'operations' } })
+  })
+
+  it('accepts a display name as the role, for address-bar testing', () => {
+    expect(parseRoleQuery('session-1', '\u8fd0\u7ef4\u4e13\u5bb6')?.role.key).toBe('operations')
+  })
+
+  it('rejects a missing session id or an unknown role', () => {
+    expect(parseRoleQuery('  ', 'operations')).toBeUndefined()
+    expect(parseRoleQuery('session-1', 'admin')).toBeUndefined()
+    expect(parseRoleQuery(undefined, 'query')).toBeUndefined()
   })
 })
 

@@ -86,6 +86,23 @@ export function parseChatbiRoleSyncPayload(value: unknown): {
   return { sessionId, role }
 }
 
+/**
+ * Validate a GET role-report query (`?sessionId=&role=`).
+ *
+ * Returns undefined for a missing session id or an unrecognised role; a present
+ * role is matched by key or display name so an address-bar GET can use either.
+ */
+export function parseRoleQuery(sessionId: unknown, role: unknown): {
+  sessionId: string
+  role: ChatbiRole
+} | undefined {
+  const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!id) return undefined
+  const matched = findChatbiRole(role)
+  if (!matched) return undefined
+  return { sessionId: id, role: matched }
+}
+
 /** Resolve a reported role key, falling back to the default role. */
 export function resolveChatbiRole(key: unknown): ChatbiRole {
   return CHATBI_ROLES.find(role => role.key === key)

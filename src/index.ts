@@ -15,6 +15,7 @@ import {
   CHATBI_ROLE_SOURCE_KIND,
   CHATBI_ROLE_SYNC_PATH,
   parseChatbiRoleSyncPayload,
+  parseRoleQuery,
   resolveChatbiRole,
   roleDirectiveSummary,
   roleDirectiveText,
@@ -176,13 +177,31 @@ function registerRoleSyncRoute(ctx: Context): void {
       kind: 'exact',
       path: CHATBI_ROLE_SYNC_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
-        // GET: the browser reads a session's bound role once on entering it.
-        // A missing record is a normal 404, not a server error.
+        // GET with ?sessionId=&role= writes the binding (204). This is the
+        // client's primary report method now: a plain address-bar GET is easy
+        // to test and carries no body. GET with only sessionId reads back.
         if (req.method === 'GET') {
           const requestUrl = new URL(req.url ?? '/', 'http://localhost')
           const sessionId = requestUrl.searchParams.get('sessionId')?.trim() ?? ''
           if (!sessionId) {
             res.writeHead(400, { 'cache-control': 'no-store' })
+            res.end()
+            return
+          }
+          const roleParam = requestUrl.searchParams.get('role')?.trim() ?? ''
+          if (roleParam) {
+            const report = parseRoleQuery(sessionId, roleParam)
+            if (!report) {
+              res.writeHead(400, {
+                'cache-control': 'no-store',
+                'content-type': 'text/plain; charset=utf-8',
+              })
+              res.end('invalid role')
+              return
+            }
+            await store.set(report.sessionId, report.role.key)
+            trimRoleMemory()
+            res.writeHead(204, { 'cache-control': 'no-store' })
             res.end()
             return
           }

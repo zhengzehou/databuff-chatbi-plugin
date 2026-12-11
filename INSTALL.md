@@ -120,9 +120,13 @@ new session and verify that the DataBuff MCP tools are available.
 ## Role selection
 
 The hero role bar (智能问数 / 智能巡检 / 产品答疑 / 运维专家) reports the
-selected role to `POST /dsh-chatbi-role` before each prompt, and also as soon as
-a role is picked. The host turns it into injected turn context, so the directive
-never appears in the user's own message bubble.
+selected role via `GET /dsh-chatbi-role?sessionId=<id>&role=<key>`, which returns
+204 on success. GET is used so the call can be tested straight from the address
+bar; the `role` also accepts the Chinese display name. Each `sessionId`+role pair
+is reported only once — not on every prompt — and a new report occurs only when
+the role or session changes. `POST /dsh-chatbi-role` with a JSON body remains
+supported for compatibility. The host turns the role into injected turn context,
+so the directive never appears in the user's own message bubble.
 
 When DSH is served under a path prefix (for example `/dsh/`), the browser must
 reach `<prefix>/dsh-chatbi-role`, because the proxy strips the prefix before
@@ -133,9 +137,13 @@ the DSH web server. When it does not, the role falls back to `query`, chat still
 works, and the role bar shows a "角色未生效" warning.
 
 The chosen role is bound to the session, not to the page: it is persisted by
-`sessionId` and read back **once** on entering the session via
-`GET /dsh-chatbi-role?sessionId=<id>`. The server stores it in the `dsh-db` KV
-backend when `dsh-storage-db` is installed and registered, and falls back to an
-in-process map otherwise (with a localStorage mirror in the browser), so a page
-reload or node switch keeps the same role. The role bar becomes read-only once
-the session starts. No extra configuration is required for the fallback.
+`sessionId` and read back **once on page reload** via
+`GET /dsh-chatbi-role?sessionId=<id>` (no `role` parameter). The browser stores
+the last reported `sessionId` in localStorage (`databuff-chatbi-role:lastSessionId`)
+so the reload knows what to read; if the server has no record it falls back to the
+cached `sessionId → role` in localStorage. Apart from a reload, no read-back
+request is issued — switching sessions or nodes uses the cached role. The server
+stores the binding in the `dsh-db` KV backend when `dsh-storage-db` is installed
+and registered, and falls back to an in-process map otherwise. The role bar
+becomes read-only once the session starts. No extra configuration is required
+for the fallback.
