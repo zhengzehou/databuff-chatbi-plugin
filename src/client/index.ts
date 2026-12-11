@@ -247,25 +247,71 @@ async function restoreSessionRole(sessionId: string): Promise<void> {
   if (role) applySessionRole(role)
 }
 
-/** Read each ChatBI session's role once when it becomes the active session. */
+/**
+ * Current session id, read fresh on every check.
+ *
+ * The `sessions` service can mount after this plugin (immediately: true), so it
+ * is resolved lazily rather than once at setup time.
+ */
+function liveSessionId(ctx: Context): string {
+  const current = getSessions(ctx)?.list?.getSnapshot()?.current
+  return typeof current === 'string' ? current.trim() : ''
+}
+
+/**
+ * Read each ChatBI session's role once, when it becomes the active session.
+ *
+ * Triggers mirror the role bar's own mounting: a MutationObserver on
+ * `data-phase` plus a retrying subscription to the session list. Both are
+ * needed because (a) the session service may be absent at setup time and
+ * (b) reloads preserve `data-phase=active` without emitting a phase change.
+ * No `isChatBiMode` gate here: this plugin only loads for the ChatBI preset,
+ * so any current session id is a valid restore target.
+ */
 function restoreRoleOnSessionEnter(ctx: Context): () => void {
-  const sessions = getSessions(ctx)
-  if (!sessions?.list) return () => {}
   const restored = new Set<string>()
-  const sync = () => {
-    const current = sessions.list?.getSnapshot()?.current
-    const sessionId = typeof current === 'string' ? current.trim() : ''
+  let lastSessionId = ''
+  const check = () => {
+    const sessionId = liveSessionId(ctx)
     if (!sessionId || restored.has(sessionId)) return
-    if (!isChatBiMode(sessions)) return
-    restored.add(sessionId)
     // A different session may have a different bound role; drop the previous
     // binding before reading this one back.
-    clearSessionRole()
+    if (sessionId !== lastSessionId) clearSessionRole()
+    lastSessionId = sessionId
+    restored.add(sessionId)
     void restoreSessionRole(sessionId)
   }
-  const unsubscribe = sessions.list.subscribe(sync)
-  sync()
-  return unsubscribe
+
+  // (1) Subscribe to the session list, retrying until the service appears.
+  let unsubscribe: (() => void) | undefined
+  let retry: ReturnType<typeof setInterval> | undefined
+  const subscribeWhenReady = () => {
+    if (unsubscribe) return
+    const sessions = getSessions(ctx)
+    if (sessions?.list) {
+      unsubscribe = sessions.list.subscribe(check)
+      check()
+    } else if (!retry) {
+      retry = setInterval(subscribeWhenReady, 200)
+    }
+  }
+  subscribeWhenReady()
+
+  // (2) Also watch the DOM phase, matching the role bar's own trigger. This
+  // covers the moment `data-phase` flips to active on send and on navigation.
+  const observer = new MutationObserver(check)
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['data-phase'],
+  })
+
+  return () => {
+    observer.disconnect()
+    if (retry) clearInterval(retry)
+    unsubscribe?.()
+  }
 }
 
 /** Keep the host's per-session role aligned with the hero selection. */
