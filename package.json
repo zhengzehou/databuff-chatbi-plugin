@@ -1,6 +1,6 @@
 {
   "name": "@databuff/dsh-plugin-chatbi",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "private": true,
   "description": "Restricted DataBuff APM ChatBI agent for DeepSeek Harness",
   "type": "module",

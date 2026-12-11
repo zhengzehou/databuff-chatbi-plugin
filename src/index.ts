@@ -215,7 +215,10 @@ function registerRoleSyncRoute(ctx: Context): void {
             'cache-control': 'no-store',
             'content-type': 'application/json; charset=utf-8',
           })
-          res.end(JSON.stringify({ sessionId, role }))
+          // `source` is diagnostic: db means the record lives in dsh-db's KV
+          // table, memory means the database backend was not reachable and the
+          // binding is only held in this process (plus the browser cache).
+          res.end(JSON.stringify({ sessionId, role, source: store.kind }))
           return
         }
         if (req.method !== 'POST') {

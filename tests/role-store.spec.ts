@@ -105,6 +105,32 @@ describe('role store backend detection', () => {
   it('degrades to undefined on a Cordis without the get() method', () => {
     expect(resolveRoleBackend(ctxWithBackend({}, { noGet: true }))).toBeUndefined()
   })
+
+  it('resolves the backend via the standalone service key when the storage hub is invisible', () => {
+    // Different injection scope: ctx.get('storage') is unavailable, but
+    // dsh-storage-db still provides 'storage.backend.dsh-db'.
+    const { backend } = fakeBackend()
+    const ctx = {
+      get name() { throw new Error('cannot get property "storage" without inject') },
+      get: (name: string) => (name === 'storage.backend.dsh-db' ? backend : undefined),
+    } as unknown as Context
+    expect(resolveRoleBackend(ctx)).toBe(backend)
+  })
+
+  it('prefers the hub backend when both channels are available', () => {
+    const hubBackend = fakeBackend().backend
+    const directBackend = fakeBackend().backend
+    const ctx = {
+      get: (name: string) => {
+        if (name === 'storage') {
+          return { backend: { get: () => hubBackend } }
+        }
+        if (name === 'storage.backend.dsh-db') return directBackend
+        return undefined
+      },
+    } as unknown as Context
+    expect(resolveRoleBackend(ctx)).toBe(hubBackend)
+  })
 })
 
 describe('role store persistence', () => {

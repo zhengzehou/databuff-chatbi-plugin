@@ -11,6 +11,12 @@ import type { Context } from '@deepseek-ai/cordis'
 
 /** dsh-storage-db 在 storage hub 中的后端注册名。 */
 const DB_BACKEND_NAME = 'dsh-db'
+/**
+ * dsh-storage-db also exposes the same backend as a standalone Cordis service.
+ * This is the fallback when the `storage` hub is not visible from this plugin's
+ * injection scope (e.g. a different profile/preset scope).
+ */
+const DB_BACKEND_SERVICE_KEY = `storage.backend.${DB_BACKEND_NAME}`
 /** 插件专属 unit 名，避免与其他插件的 domain 重名导致 open 冲突。 */
 const ROLE_UNIT_NAME = 'databuff-chatbi-role'
 const ROLE_TABLE = 'roles'
@@ -54,22 +60,32 @@ let opening: Promise<KvUnitLike | undefined> | undefined
  * undefined，调用方据此回退到本地存储——这一步是所有降级路径的入口。
  */
 export function resolveRoleBackend(ctx: Context): StorageBackendLike | undefined {
+  const get = (ctx as Context & { get?: (name: string, strict?: boolean) => unknown }).get
+  if (typeof get !== 'function') return undefined
+
+  // Channel 1: the storage hub's registry. Cordis 4 guards service *properties*
+  // behind inject, so use ctx.get() (reads a service without inject and returns
+  // undefined when absent) rather than the `ctx.storage` property.
   try {
-    // Cordis 4 guards service *properties* behind inject: reading `ctx.storage`
-    // without declaring it throws "cannot get property storage without inject".
-    // `ctx.get()` is the official way to read a service without that requirement
-    // and returns undefined when the service is not (yet) provided, so a host
-    // without dsh-storage-db degrades cleanly instead of failing to load.
-    const get = (ctx as Context & { get?: (name: string, strict?: boolean) => unknown }).get
-    if (typeof get !== 'function') return undefined
     const storage = get.call(ctx, 'storage') as StorageLike | undefined
-    if (!storage?.backend || typeof storage.backend.get !== 'function') return undefined
-    return storage.backend.get(DB_BACKEND_NAME)
+    if (storage?.backend && typeof storage.backend.get === 'function') {
+      const fromHub = storage.backend.get(DB_BACKEND_NAME)
+      if (fromHub?.kv) return fromHub
+    }
   } catch {
-    // Unprovided service, registry throw, or an older Cordis without get():
-    // every path means "no database", so fall back to local storage.
-    return undefined
+    // Hub not visible from this scope; try the standalone service below.
   }
+
+  // Channel 2: dsh-storage-db also provides the backend under a standalone
+  // service key. This survives a different injection scope where the hub is
+  // not reachable, and is the same backend object registered in the hub.
+  try {
+    const direct = get.call(ctx, DB_BACKEND_SERVICE_KEY) as StorageBackendLike | undefined
+    if (direct?.kv) return direct
+  } catch {
+    // Not provided: no database in this deployment, fall back to local storage.
+  }
+  return undefined
 }
 
 /** 拿到可用的 KV unit；没有后端时返回 undefined，由调用方走内存兜底。 */
