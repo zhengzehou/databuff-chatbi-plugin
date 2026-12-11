@@ -54,16 +54,20 @@ let opening: Promise<KvUnitLike | undefined> | undefined
  * undefined，调用方据此回退到本地存储——这一步是所有降级路径的入口。
  */
 export function resolveRoleBackend(ctx: Context): StorageBackendLike | undefined {
-  const candidate = ctx as Context & {
-    storage?: StorageLike
-    get?: (key: string) => unknown
-  }
-  const storage = candidate.storage
-    ?? (candidate.get?.('storage') as StorageLike | undefined)
-  if (!storage?.backend || typeof storage.backend.get !== 'function') return undefined
   try {
+    // Cordis 4 guards service *properties* behind inject: reading `ctx.storage`
+    // without declaring it throws "cannot get property storage without inject".
+    // `ctx.get()` is the official way to read a service without that requirement
+    // and returns undefined when the service is not (yet) provided, so a host
+    // without dsh-storage-db degrades cleanly instead of failing to load.
+    const get = (ctx as Context & { get?: (name: string, strict?: boolean) => unknown }).get
+    if (typeof get !== 'function') return undefined
+    const storage = get.call(ctx, 'storage') as StorageLike | undefined
+    if (!storage?.backend || typeof storage.backend.get !== 'function') return undefined
     return storage.backend.get(DB_BACKEND_NAME)
   } catch {
+    // Unprovided service, registry throw, or an older Cordis without get():
+    // every path means "no database", so fall back to local storage.
     return undefined
   }
 }

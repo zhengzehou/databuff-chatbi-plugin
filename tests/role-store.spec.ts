@@ -7,18 +7,37 @@ import {
   resolveRoleBackend,
 } from '../src/role-store'
 
-/** Build a minimal ctx exposing only the storage hub shape the store probes. */
-function ctxWithBackend(backend?: unknown, getThrows = false): Context {
+/**
+ * Build a minimal ctx mirroring Cordis 4 service resolution.
+ *
+ * The `storage` property deliberately throws, reproducing the real
+ * "cannot get property storage without inject" failure. The store must read
+ * through `ctx.get()` instead, so this mock verifies the correct path.
+ */
+function ctxWithBackend(
+  backend?: unknown,
+  options: { registryThrows?: boolean; getThrows?: boolean; noGet?: boolean } = {},
+): Context {
   const storage = backend === undefined
     ? undefined
     : {
         backend: {
-          get: getThrows
+          get: options.registryThrows
             ? () => { throw new Error('not registered') }
             : () => backend,
         },
       }
-  return { storage } as unknown as Context
+  const ctx: Record<string, unknown> = {
+    get storage() {
+      throw new Error('cannot get property "storage" without inject')
+    },
+  }
+  if (!options.noGet) {
+    ctx.get = options.getThrows
+      ? () => { throw new Error('get failed') }
+      : (name: string) => (name === 'storage' ? storage : undefined)
+  }
+  return ctx as unknown as Context
 }
 
 interface FakeBackend {
@@ -70,7 +89,21 @@ describe('role store backend detection', () => {
   })
 
   it('returns undefined when the registry throws for an unknown name', () => {
-    expect(resolveRoleBackend(ctxWithBackend({}, true))).toBeUndefined()
+    expect(resolveRoleBackend(ctxWithBackend({}, { registryThrows: true }))).toBeUndefined()
+  })
+
+  it('reads through ctx.get even when the storage property is guarded by inject', () => {
+    // This is the exact production failure: ctx.storage throws, ctx.get works.
+    const { backend } = fakeBackend()
+    expect(resolveRoleBackend(ctxWithBackend(backend))).toBe(backend)
+  })
+
+  it('degrades to undefined when get() itself throws', () => {
+    expect(resolveRoleBackend(ctxWithBackend({}, { getThrows: true }))).toBeUndefined()
+  })
+
+  it('degrades to undefined on a Cordis without the get() method', () => {
+    expect(resolveRoleBackend(ctxWithBackend({}, { noGet: true }))).toBeUndefined()
   })
 })
 
