@@ -66,15 +66,18 @@ function roleFor(root: Element | undefined): string {
 
 /** Reflect the active role on every mounted role picker. */
 function syncRoleBars(): void {
-  for (const root of document.querySelectorAll('[data-phase="hero"]')) {
+  for (const root of document.querySelectorAll('[data-phase]')) {
+    if (!root.querySelector('[data-composer-seat]')) continue
     root.setAttribute('data-databuff-role', roleFor(root))
   }
   const active = resolveChatbiRole(selectedRole)
   for (const picker of document.querySelectorAll<HTMLElement>('[data-databuff-roles]')) {
+    const locked = picker.dataset.roleLocked === 'true'
     const trigger = picker.querySelector<HTMLElement>('[data-databuff-role-trigger]')
     if (trigger) {
       const expanded = trigger.getAttribute('aria-expanded') === 'true'
-      trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b><i>${roleChevron(expanded ? 'up' : 'down')}</i>`
+      const chevron = locked ? '' : `<i>${roleChevron(expanded ? 'up' : 'down')}</i>`
+      trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b>${chevron}`
       trigger.setAttribute('aria-label', `\u5f53\u524d\u89d2\u8272\uff1a${active.label}`)
     }
     for (const item of picker.querySelectorAll<HTMLButtonElement>('[data-role]')) {
@@ -296,14 +299,40 @@ function setRoleChevron(trigger: HTMLElement, expanded: boolean): void {
 }
 
 /**
+ * Switch a mounted picker between the editable hero control and the session
+ * badge. Session mode keeps the chosen role visible but drops the chevron and
+ * all menu wiring, so the role of an in-flight conversation cannot change.
+ */
+function setRolePickerLocked(picker: HTMLElement, locked: boolean): void {
+  if ((picker.dataset.roleLocked === 'true') === locked) return
+  picker.dataset.roleLocked = String(locked)
+  const trigger = picker.querySelector<HTMLElement>('[data-databuff-role-trigger]')
+  if (locked) {
+    closeRoleMenu()
+    if (trigger) {
+      trigger.removeAttribute('aria-haspopup')
+      trigger.removeAttribute('aria-expanded')
+      trigger.setAttribute('aria-disabled', 'true')
+    }
+  } else if (trigger) {
+    trigger.setAttribute('aria-haspopup', 'menu')
+    trigger.setAttribute('aria-expanded', 'false')
+    trigger.removeAttribute('aria-disabled')
+  }
+  syncRoleBars()
+}
+
+/**
  * Role picker rendered as a composer toolbar control: a trigger showing the
  * active role plus a menu listing every role. The menu is positioned with fixed
- * coordinates so the composer's own overflow cannot clip it.
+ * coordinates so the composer's own overflow cannot clip it. In session mode
+ * the same control is rendered read-only (no chevron, no menu).
  */
-function createRolePicker(root: Element): HTMLElement {
+function createRolePicker(root: Element, locked: boolean): HTMLElement {
   const picker = document.createElement('div')
   picker.className = 'databuff-role-picker'
   picker.dataset.databuffRoles = ''
+  picker.dataset.roleLocked = String(locked)
 
   const selected = roleFor(root)
   selectedRole = selected
@@ -314,10 +343,14 @@ function createRolePicker(root: Element): HTMLElement {
   trigger.type = 'button'
   trigger.className = 'databuff-role-trigger'
   trigger.dataset.databuffRoleTrigger = ''
-  trigger.setAttribute('aria-haspopup', 'menu')
-  trigger.setAttribute('aria-expanded', 'false')
+  if (locked) {
+    trigger.setAttribute('aria-disabled', 'true')
+  } else {
+    trigger.setAttribute('aria-haspopup', 'menu')
+    trigger.setAttribute('aria-expanded', 'false')
+  }
   trigger.setAttribute('aria-label', `\u5f53\u524d\u89d2\u8272\uff1a${active.label}`)
-  trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b><i>${roleChevron('down')}</i>`
+  trigger.innerHTML = `<span>${active.icon}</span><b>${active.label}</b>${locked ? '' : `<i>${roleChevron('down')}</i>`}`
 
   const menu = document.createElement('div')
   menu.className = 'databuff-role-menu'
@@ -366,6 +399,7 @@ function createRolePicker(root: Element): HTMLElement {
   }
 
   trigger.addEventListener('click', () => {
+    if (picker.dataset.roleLocked === 'true') return
     if (menu.hidden) open()
     else close()
   })
@@ -488,6 +522,8 @@ export function mountDataBuffHero(): () => void {
     .databuff-role-picker { position:relative; display:inline-flex; align-items:center; }
     .databuff-role-trigger { display:inline-flex; align-items:center; gap:6px; padding:5px 9px; border:0; border-radius:8px; background:transparent; color:#40506a; font-size:12px; white-space:nowrap; cursor:pointer; }
     .databuff-role-trigger:hover { background:#edf2ff; color:#3659c8; }
+    .databuff-role-picker[data-role-locked="true"] .databuff-role-trigger { cursor:default; }
+    .databuff-role-picker[data-role-locked="true"] .databuff-role-trigger:hover { background:transparent; color:#40506a; }
     .databuff-role-trigger span { display:inline-grid; place-items:center; min-width:15px; height:15px; color:#314462; font-size:12px; font-weight:700; }
     .databuff-role-trigger b { color:#1f43b4; font-weight:600; }
     .databuff-role-trigger i { display:inline-flex; color:#adb2b8; font-style:normal; }
@@ -503,19 +539,23 @@ export function mountDataBuffHero(): () => void {
   document.head.appendChild(style)
 
   const sync = () => {
-    for (const root of document.querySelectorAll('[data-phase="hero"]')) {
+    // Hero: editable role picker. Active conversation: the same picker stays
+    // visible as a read-only badge, so the chosen role remains on screen.
+    for (const root of document.querySelectorAll('[data-phase="hero"],[data-phase="active"]')) {
       const seat = root.querySelector('[data-composer-seat]')
       if (!seat) continue
-      if (!root.querySelector('[data-databuff-hero]')) {
+      if (root.getAttribute('data-phase') === 'hero' && !root.querySelector('[data-databuff-hero]')) {
         seat.parentElement?.insertBefore(createPanel(root), seat)
       }
+      const locked = root.getAttribute('data-phase') !== 'hero'
       const stack = seat.firstElementChild
       const mounted = seat.querySelector('[data-databuff-roles]')
       if (mounted instanceof HTMLElement) {
         // 宿主工具栏可能晚于插件挂载，锚点出现后把选择器搬到正确位置
         placeRolePicker(seat, mounted, stack)
+        setRolePickerLocked(mounted, locked)
       } else {
-        placeRolePicker(seat, createRolePicker(root), stack)
+        placeRolePicker(seat, createRolePicker(root, locked), stack)
       }
     }
     for (const root of document.querySelectorAll('[data-phase="hero"]')) {
@@ -530,8 +570,8 @@ export function mountDataBuffHero(): () => void {
       if (!panel.closest('[data-phase="hero"]')) panel.remove()
     }
     for (const roles of document.querySelectorAll('[data-databuff-roles]')) {
-      if (!roles.closest('[data-phase="hero"]')) {
-        // A removed picker must not leave its document-level listeners behind.
+      if (!roles.closest('[data-phase="hero"],[data-phase="active"]')) {
+        // A picker outside any conversation phase must not leave listeners behind.
         closeRoleMenu()
         roles.remove()
       }
