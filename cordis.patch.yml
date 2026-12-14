@@ -61,11 +61,12 @@
   disabled: !!js >-
     (process.env.DATABUFF_DSH_UI_LOCKED || 'false').toLowerCase() === 'true'
 
-- id: ui-settings-plugins
+# DSH 0.3.x exposes plugin discovery through the Plugins page recommendations rows.
+- id: plugin-recommendations
   disabled: !!js >-
     (process.env.DATABUFF_DSH_UI_LOCKED || 'false').toLowerCase() === 'true'
 
-- id: ui-settings-plugin-inventory
+- id: client-ui-plugin-recommendations
   disabled: !!js >-
     (process.env.DATABUFF_DSH_UI_LOCKED || 'false').toLowerCase() === 'true'
 

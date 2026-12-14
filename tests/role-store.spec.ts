@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   closeRoleStore,
   createRoleStore,
+  probeRoleStorage,
   resetRoleStore,
   resolveRoleBackend,
+  roleStorageKind,
   roleStoreDiagnostics,
 } from '../src/role-store'
 
@@ -374,6 +376,60 @@ describe('role store bridge contract', () => {
     } finally {
       restore()
     }
+  })
+})
+
+describe('role storage kind exposed to the browser', () => {
+  beforeEach(() => {
+    resetRoleStore()
+    vi.unstubAllGlobals()
+  })
+
+  it('reports unknown before the backend has been probed', () => {
+    // 未探测时浏览器不应读回角色：宁可少发一次请求，也不要在没有数据库时打出 404。
+    expect(roleStorageKind()).toBe('unknown')
+  })
+
+  it('reports db when the loopback bridge opened', async () => {
+    const { restore } = stubBridgeFetch(new Map())
+    try {
+      expect(await probeRoleStorage(ctxWithPort())).toBe('db')
+      expect(roleStorageKind()).toBe('db')
+    } finally {
+      restore()
+    }
+  })
+
+  it('reports db when only the local ctx.get backend is available', async () => {
+    const { backend } = fakeBackend()
+    expect(await probeRoleStorage(ctxWithBackend(backend))).toBe('db')
+  })
+
+  it('reports memory when no database backend is reachable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('ECONNREFUSED') }))
+    try {
+      expect(await probeRoleStorage(ctxWithPort())).toBe('memory')
+      expect(roleStorageKind()).toBe('memory')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('reports memory when the bridge says the database is disabled', async () => {
+    const { restore } = stubBridgeFetch(new Map(), { status: { ok: false, enabled: false } })
+    try {
+      expect(await probeRoleStorage(ctxWithPort())).toBe('memory')
+    } finally {
+      restore()
+    }
+  })
+
+  it('forgets the previous conclusion when the store is closed', async () => {
+    const { backend } = fakeBackend()
+    await probeRoleStorage(ctxWithBackend(backend))
+    expect(roleStorageKind()).toBe('db')
+    await closeRoleStore()
+    expect(roleStorageKind()).toBe('unknown')
   })
 })
 

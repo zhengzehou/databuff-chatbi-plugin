@@ -75,24 +75,43 @@ export function clearSessionRole(): void {
  * Called once when a ChatBI session becomes active. The picker is already
  * locked in that phase, so this only updates the read-only badge; it never
  * reopens switching.
+ *
+ * It must not set {@link rolePickedByUser}: a read-back of the *previous*
+ * session's role happens on page load, while the page is usually still on the
+ * hero phase (a brand-new conversation). Treating that read-back as a manual
+ * pick would freeze the picker on a stale role and hide the default role the
+ * auth status endpoint declares.
  */
 export function applySessionRole(value: unknown): boolean {
   const role = findChatbiRole(value)
   if (!role) return false
   sessionRole = role.key
   selectedRole = role.key
-  rolePickedByUser = true
   syncRoleBars()
   return true
 }
 
-/** Role in force for one hero root: session binding, then user choice, server default, markup. */
+/** True while the given root is the empty hero page (no conversation yet). */
+function isHeroPhase(root: Element | undefined): boolean {
+  const phase = root?.getAttribute('data-phase')
+    ?? root?.closest('[data-phase]')?.getAttribute('data-phase')
+  return phase === 'hero'
+}
+
+/**
+ * Role in force for one hero root.
+ *
+ * Order: an active conversation keeps its bound role; on the hero page a
+ * manual pick wins, then the role the auth status endpoint declares, then
+ * whatever the bar already shows (the built-in default). The previous
+ * session's role never applies to a brand-new conversation, so opening the
+ * app always shows the server-declared default role.
+ */
 function roleFor(root: Element | undefined): string {
-  if (sessionRole) return sessionRole
+  if (!isHeroPhase(root) && sessionRole) return sessionRole
   if (rolePickedByUser) return selectedRole
   if (serverDefaultRole) return serverDefaultRole
-  const declared = root?.getAttribute('data-databuff-role')
-  return declared ? resolveChatbiRole(declared).key : selectedRole
+  return selectedRole
 }
 
 /** Reflect the active role on every mounted role picker. */
@@ -101,8 +120,11 @@ function syncRoleBars(): void {
     if (!root.querySelector('[data-composer-seat]')) continue
     root.setAttribute('data-databuff-role', roleFor(root))
   }
-  const active = resolveChatbiRole(selectedRole)
   for (const picker of document.querySelectorAll<HTMLElement>('[data-databuff-roles]')) {
+    // Each picker follows its own phase: a hero bar shows the default role
+    // while an active conversation keeps the role it was created with.
+    const current = roleFor(picker.closest('[data-phase]') ?? undefined)
+    const active = resolveChatbiRole(current)
     const locked = picker.dataset.roleLocked === 'true'
     const trigger = picker.querySelector<HTMLElement>('[data-databuff-role-trigger]')
     if (trigger) {
@@ -112,9 +134,18 @@ function syncRoleBars(): void {
       trigger.setAttribute('aria-label', `\u5f53\u524d\u89d2\u8272\uff1a${active.label}`)
     }
     for (const item of picker.querySelectorAll<HTMLButtonElement>('[data-role]')) {
-      item.setAttribute('aria-checked', String(item.dataset.role === selectedRole))
+      item.setAttribute('aria-checked', String(item.dataset.role === current))
     }
   }
+}
+
+/**
+ * True when the page is (or is about to render) the empty hero page rather
+ * than an existing conversation.
+ */
+function heroMounted(): boolean {
+  if (document.querySelector('[data-phase="hero"]')) return true
+  return !document.querySelector('[data-phase="active"]')
 }
 
 /**
@@ -122,13 +153,16 @@ function syncRoleBars(): void {
  *
  * Returns false when the value names no known role, which leaves the existing
  * default in place. A role the user picked by hand always wins, so a late or
- * repeated report can never change the selection out from under them.
+ * repeated report can never change the selection out from under them. Inside
+ * an existing conversation only the recorded default is updated, because that
+ * conversation keeps the role it was created with.
  */
 export function applyServerDefaultRole(value: unknown): boolean {
   const role = findChatbiRole(value)
   if (!role) return false
   serverDefaultRole = role.key
   if (rolePickedByUser) return true
+  if (!heroMounted()) return true
   selectedRole = role.key
   syncRoleBars()
   return true

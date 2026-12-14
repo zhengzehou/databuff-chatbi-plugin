@@ -1,10 +1,11 @@
 # DataBuff ChatBI plugin for DSH
 
-面向 DeepSeek Harness 的 DataBuff/APM 专用 Agent 插件。要求 DSH 稳定版 `>=0.2.2`；
-同时支持 `0.2.2` 的预发布版本（包括 `0.2.2-rc.5`），不支持低于 `0.2.2` 的稳定版。
+面向 DeepSeek Harness 的 DataBuff/APM 专用 Agent 插件。最低要求 DSH `0.3.0-0`
+（含后续预发布与稳定版），不支持 `0.3.0-0` 之前的版本。
 
-当前 npm registry 尚未发布稳定版 `0.2.2` 或更高版本；项目构建依赖仍固定在
-`0.2.2-rc.5`，因此稳定版的运行时集成验证尚未完成。
+项目构建依赖固定在 `0.3.0-rc.1`（cordis `4.2.0`）。必须保留 native tool root
+（`tool-registry-native`）；若 profile 启用了 PTC tool root（`run_code`），
+本插件会明确报错，因为 PTC 入口不是 MCP 工具，也无法传给 `tools.restrict()`。
 
 登录校验默认关闭（测试模式）。生产部署必须设置 `DATABUFF_AUTH_REQUIRED=true` 并配置
 DataBuff 登录状态与跳转地址。
@@ -238,6 +239,13 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 保持原有默认值 `query`（智能问数）。**用户手动点选过角色后不再被覆盖**；该请求只在
 启动时发一次，与登录态轮询互不影响（鉴权关闭时同样会读一次）。
 
+接口地址会依次尝试「同源路径 → 本地开发服务（`http://localhost:5173`）」，第一个
+返回 2xx JSON 对象的候选生效；网关返回的 HTML 页面或空响应不会顶掉可用的候选。
+
+**新会话页面始终按接口声明的角色初始化**：刷新页面时读回的历史会话角色只作用于
+那个会话本身（对话页），不会把新会话页面的默认角色替换成上次用过的角色。优先级为
+「当前会话绑定的角色 > 用户本次手动选择 > 接口声明的默认角色 > 内置默认 `query`」。
+
 选定角色后，浏览器把角色上报给 DSH 宿主：
 
 - `GET /dsh-chatbi-role?sessionId=<session id>&role=<role key>`，成功返回 204（无响应体）。
@@ -293,6 +301,18 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 `GET /dsh-chatbi-role?sessionId=<id>`（不带 `role` 即读回），用返回的角色覆盖默认值；
 服务端每轮注入也从同一份存储读取。若服务端没有记录（如仅内存后端且进程重启），
 则回退读 localStorage 里缓存的 `sessionId → 角色`。
+
+读回的角色只在**进入那个会话时**生效：新会话页面（`data-phase="hero"`）的默认选中项
+始终来自接口声明的 `role`，不受上次会话角色的影响，否则后端调整默认角色后页面永远
+停留在旧值。
+
+**没有数据库后端时不发这次读回请求**：插件启动时会探测一次存储后端，并把结论
+（`roleStorage`: `db` / `memory` / `unknown`）随其它配置注入页面。只有 `db` 时浏览器
+才在刷新后请求 `GET /dsh-chatbi-role?sessionId=<id>`；`memory`（`dsh-storage-db`
+未装或数据库未启用）与 `unknown`（尚未探测完成、或宿主未注入该字段）都直接使用
+localStorage 缓存——那份缓存本来就是同一浏览器上报时写下的，结果一致，同时避免
+在网络面板里留下一条必然 404 的请求。`dsh-storage-db` 后于本插件加载时，探测结论
+会更新，下一次刷新页面即自动恢复读回。
 
 除刷新外不再发读回请求：切换会话、切换节点都用已缓存的角色，不作网络请求。
 会话开始后角色条变为只读（不显示下拉箭头、不可切换），角色在该会话内保持不变。

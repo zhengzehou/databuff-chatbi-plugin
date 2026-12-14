@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ADMIN_STORAGE_KEY, isAdminAccessGranted } from '../admin-access'
-import { safeLoginUrl } from '../policy'
+import { resolveAuthStatusUrlCandidates, safeLoginUrl } from '../policy'
 import { findChatbiRole, roleSyncUrlCandidates } from '../roles'
 import { applyServerDefaultRole, applySessionRole, getSelectedRole, mountDataBuffHero } from './hero'
 
@@ -287,6 +287,17 @@ function liveSessionId(ctx: Context): string {
 }
 
 /**
+ * 服务端是否把角色真正落在数据库里。
+ *
+ * 只有 `db` 才值得在刷新时读回：内存后端在进程重启后就是空的，读回必然 404，
+ * 只会在网络面板留下一条失败请求。未注入或尚未探测（`unknown`）一律按“没有
+ * 数据库”处理——浏览器缓存本来就是这次上报的同一份数据，结果一致。
+ */
+function roleStorageIsDurable(): boolean {
+  return window.__DATABUFF_CHATBI_CONFIG__?.roleStorage === 'db'
+}
+
+/**
  * Restore the session's bound role once, right after a page load.
  *
  * Design constraints from the deployment:
@@ -298,10 +309,18 @@ function liveSessionId(ctx: Context): string {
  *   read straight from localStorage here.
  * - One GET per page load is enough; switching sessions relies on the cached
  *   `sessionId -> role` entries, which need no network request.
+ * - 服务端没有数据库后端（`dsh-storage-db` 未启动）时完全不发这次 GET：
+ *   服务端只有进程内内存，读回拿不到值，还会打出一条 404。此时直接用
+ *   localStorage 里的缓存，它就是唯一持久副本。
  */
 function restoreRoleOnPageLoad(ctx: Context): () => void {
   const sessionId = readLocalSessionId() || liveSessionId(ctx)
   if (!sessionId) return () => {}
+  if (!roleStorageIsDurable()) {
+    const cached = findChatbiRole(readLocalRole(sessionId))?.key
+    if (cached) applySessionRole(cached)
+    return () => {}
+  }
   void restoreSessionRole(sessionId)
   return () => {}
 }
@@ -356,6 +375,15 @@ interface BrowserConfig {
   redirectUrl: string
   authCheckIntervalMs: number
   showTestModeBanner: boolean
+  /** 服务端没发现 DataBuff MCP 工具时，顶部横幅给出配置指引。 */
+  mcpUnavailable: boolean
+  /**
+   * 服务端角色存储的落点（服务端探测后注入）。
+   *
+   * 只有 `db` 才意味着刷新后服务端还留有角色；`memory` 说明数据库后端没启动，
+   * 进程重启即空，读回只会得到 404。旧宿主不注入时按 `unknown` 处理。
+   */
+  roleStorage?: 'db' | 'memory' | 'unknown'
 }
 
 /**
@@ -369,6 +397,8 @@ const FALLBACK_BROWSER_CONFIG: BrowserConfig = {
   redirectUrl: '',
   authCheckIntervalMs: 60_000,
   showTestModeBanner: true,
+  mcpUnavailable: false,
+  roleStorage: 'unknown',
 }
 
 declare global {
@@ -649,7 +679,7 @@ function collapseSidebarByDefault(ctx: Context): () => void {
   }
 }
 
-function renderBanner(text: string, background: string): HTMLDivElement {
+function renderBanner(text: string, background: string, top = 0): HTMLDivElement {
   const banner = document.createElement('div')
   banner.id = 'databuff-chatbi-auth-banner'
   banner.textContent = text
@@ -657,7 +687,7 @@ function renderBanner(text: string, background: string): HTMLDivElement {
     'position:fixed',
     'left:0',
     'right:0',
-    'top:0',
+    `top:${top}px`,
     'z-index:2147483647',
     `background:${background}`,
     'color:#fff',
@@ -669,41 +699,199 @@ function renderBanner(text: string, background: string): HTMLDivElement {
   return banner
 }
 
+/**
+ * MCP 未配置时的提示横幅。
+ *
+ * 会话照常创建，横幅说明后果并给出可展开、可复制的配置步骤；用户按步骤
+ * 在 DSH profile 的 cordis.patch.yml 里补上 mcp-client 条目并重启即可。
+ */
+const MCP_SETUP_YAML = `- insert:
+    - id: mcp-chatbi-databuff
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: chatbi-databuff
+        transport: streamable-http
+        url: https://opt.uletm.com/webapi/mcp`
+
+const MCP_SETUP_STEPS = [
+  '确认 DSH 用的是需要修复的 profile：默认地址是 ~/.dsh/profiles/web/cordis.patch.yml；若设置了 DSH_HOME，则把 ~/.dsh 换成 <DSH_HOME>。',
+  '用文本编辑器打开该文件，它是 YAML 数组，把下方配置追加到文件末尾（不要缩进到已有条目里面）。serverName 必须是 chatbi-databuff，与插件配置一致。',
+  '保存后重启 DSH web 服务，再新建会话。若后端要求鉴权，在 config 下补 headers，例如 Authorization: Bearer <token>。',
+]
+
+function showMcpUnavailableBanner(): () => void {
+  const banner = document.createElement('div')
+  banner.id = 'databuff-chatbi-mcp-banner'
+  banner.style.cssText = [
+    'position:fixed',
+    'left:0',
+    'right:0',
+    'top:0',
+    'z-index:2147483647',
+    'background:#b45309',
+    'color:#fff',
+    'font:600 13px/32px system-ui,sans-serif',
+    'text-align:center',
+    'box-shadow:0 1px 4px rgba(0,0,0,.2)',
+  ].join(';')
+
+  const label = document.createElement('span')
+  label.textContent = 'DataBuff ChatBI 提示：未检测到 DataBuff MCP 工具，问数工具不可用'
+  const toggle = document.createElement('button')
+  toggle.type = 'button'
+  toggle.textContent = '查看配置方法'
+  toggle.style.cssText = [
+    'margin-left:12px',
+    'padding:2px 10px',
+    'border:1px solid rgba(255,255,255,.7)',
+    'border-radius:6px',
+    'background:transparent',
+    'color:#fff',
+    'font:600 12px/20px system-ui,sans-serif',
+    'cursor:pointer',
+    'vertical-align:middle',
+  ].join(';')
+  banner.append(label, toggle)
+
+  const panel = document.createElement('div')
+  panel.id = 'databuff-chatbi-mcp-help'
+  panel.hidden = true
+  panel.style.cssText = [
+    'position:fixed',
+    'left:0',
+    'right:0',
+    // 32px 留给可能同时出现的鉴权横幅，避免两个横幅互相遮挡配置步骤。
+    'top:64px',
+    'z-index:2147483646',
+    'max-height:calc(100vh - 32px)',
+    'overflow:auto',
+    'padding:14px 20px 18px',
+    'background:#fff7ed',
+    'color:#7c2d12',
+    'font:13px/1.6 system-ui,sans-serif',
+    'box-shadow:0 4px 14px rgba(0,0,0,.16)',
+  ].join(';')
+
+  const title = document.createElement('strong')
+  title.textContent = '配置 DataBuff MCP（追加一次，重启后生效）'
+  const list = document.createElement('ol')
+  list.style.cssText = 'margin:8px 0;padding-left:22px;'
+  for (const step of MCP_SETUP_STEPS) {
+    const item = document.createElement('li')
+    item.textContent = step
+    list.appendChild(item)
+  }
+  const code = document.createElement('pre')
+  code.textContent = MCP_SETUP_YAML
+  code.style.cssText = [
+    'margin:8px 0',
+    'padding:10px 12px',
+    'border:1px solid #fed7aa',
+    'border-radius:8px',
+    'background:#fff',
+    'color:#431407',
+    'font:12px/1.5 ui-monospace,Consolas,monospace',
+    'white-space:pre-wrap',
+    'word-break:break-all',
+  ].join(';')
+  const copy = document.createElement('button')
+  copy.type = 'button'
+  copy.textContent = '复制这段 YAML'
+  copy.style.cssText = [
+    'padding:5px 12px',
+    'border:1px solid #b45309',
+    'border-radius:6px',
+    'background:#b45309',
+    'color:#fff',
+    'font:600 12px/18px system-ui,sans-serif',
+    'cursor:pointer',
+  ].join(';')
+  copy.addEventListener('click', () => {
+    const clipboard = navigator.clipboard
+    if (!clipboard) {
+      copy.textContent = '请手动选中上面的配置'
+      return
+    }
+    void clipboard.writeText(MCP_SETUP_YAML)
+      .then(() => { copy.textContent = '已复制' })
+      .catch(() => { copy.textContent = '复制失败，请手动选中' })
+  })
+  panel.append(title, list, code, copy)
+
+  toggle.addEventListener('click', () => {
+    panel.hidden = !panel.hidden
+    toggle.textContent = panel.hidden ? '查看配置方法' : '收起配置方法'
+  })
+
+  document.body.append(banner, panel)
+  return () => {
+    banner.remove()
+    panel.remove()
+  }
+}
+
 export function redirectToLogin(config: BrowserConfig): void {
   const redirectUrl = config.redirectUrl || window.location.href
   window.location.assign(safeLoginUrl(config.loginUrl, redirectUrl))
 }
 
-/** Read the `role` field a deployment may declare, tolerating a `data` wrapper. */
-async function readDeclaredRole(response: Response): Promise<unknown> {
+/** One auth status body, or undefined when the response is not a JSON object. */
+async function readStatusPayload(response: Response): Promise<Record<string, unknown> | undefined> {
   try {
     const payload = await response.json() as unknown
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined
-    const record = payload as { role?: unknown; data?: { role?: unknown } | null }
-    return record.role ?? record.data?.role
+    return payload as Record<string, unknown>
   } catch {
-    // A 2xx body that is not JSON simply declares no role.
+    // A 2xx body that is not JSON (a SPA shell, an empty reply) is not the
+    // auth status endpoint; the next candidate gets a chance.
     return undefined
   }
 }
 
-/** One auth status request, carrying both the login state and the declared role. */
+/** The `role` a status body declares, tolerating a `data` wrapper. */
+function declaredRoleOf(payload: Record<string, unknown> | undefined): unknown {
+  if (!payload) return undefined
+  const wrapped = payload.data
+  const nested = wrapped && typeof wrapped === 'object' && !Array.isArray(wrapped)
+    ? (wrapped as { role?: unknown }).role
+    : undefined
+  return payload.role ?? nested
+}
+
+/**
+ * Auth status request, carrying both the login state and the declared role.
+ *
+ * Candidates are tried in order (same-origin first, the local dev server as a
+ * fallback): a deployment behind a reverse proxy answers on the same origin,
+ * while a local page may only have the DataBuff backend on the dev port. The
+ * first candidate that answers 2xx with a JSON object wins, so an HTML shell
+ * or an empty reply never masks a working endpoint.
+ */
 export async function readAuthStatus(config: BrowserConfig): Promise<{
   authenticated: boolean
   role?: unknown
 }> {
-  try {
-    const response = await fetch(config.authStatusUrl, {
-      method: 'GET',
-      credentials: 'include',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-    })
-    if (!response.ok) return { authenticated: false }
-    return { authenticated: true, role: await readDeclaredRole(response) }
-  } catch {
-    return { authenticated: false }
+  for (const url of resolveAuthStatusUrlCandidates(
+    config.authStatusUrl,
+    window.location.hostname,
+    window.location.origin,
+  )) {
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      })
+      if (!response.ok) continue
+      const payload = await readStatusPayload(response)
+      if (!payload) continue
+      return { authenticated: true, role: declaredRoleOf(payload) }
+    } catch {
+      // An unreachable candidate simply falls through to the next one.
+    }
   }
+  return { authenticated: false }
 }
 
 export async function checkAuthentication(config: BrowserConfig): Promise<boolean> {
@@ -719,6 +907,14 @@ export async function checkAuthentication(config: BrowserConfig): Promise<boolea
  */
 async function syncServerDefaultRole(config: BrowserConfig): Promise<void> {
   const status = await readAuthStatus(config)
+  if (!findChatbiRole(status.role)) {
+    // 明确区分“接口没给角色”和“给了但界面没变”，排查时不必靠猜。
+    console.info(
+      '[databuff-chatbi] auth/status 未提供可识别的 role，角色条沿用本地默认值。',
+      status.role,
+    )
+    return
+  }
   applyServerDefaultRole(status.role)
 }
 
@@ -731,9 +927,17 @@ export function apply(ctx: Context): void {
   ctx.effect(() => watchChatBiModeEffects(ctx), 'databuff-chatbi.mode-effects')
   ctx.effect(() => restoreRoleOnPageLoad(ctx), 'databuff-chatbi.session-role-restore')
 
+  const browser = config ?? FALLBACK_BROWSER_CONFIG
+
   // The declared default role is independent of the login check below, so it
   // is resolved even when the host injected no config or disabled auth.
-  void syncServerDefaultRole(config ?? FALLBACK_BROWSER_CONFIG)
+  void syncServerDefaultRole(browser)
+
+  // MCP 没配好时不再阻断会话创建，用顶部横幅给出带步骤的配置指引。
+  ctx.effect(
+    () => browser.mcpUnavailable ? showMcpUnavailableBanner() : () => {},
+    'databuff-chatbi.mcp-unavailable-banner',
+  )
 
   if (window.__DATABUFF_WORKSPACE_LOCKED__ === true) {
     ctx.effect(() => startLockedWorkspace(ctx), 'databuff-chatbi.default-workspace-session')
@@ -747,15 +951,16 @@ export function apply(ctx: Context): void {
     let timer: ReturnType<typeof setTimeout> | undefined
     let banner: HTMLDivElement | undefined
 
+    const bannerTop = config.mcpUnavailable ? 32 : 0
     if (!config.authRequired && config.showTestModeBanner) {
-      banner = renderBanner('DataBuff ChatBI 测试模式：登录鉴权已关闭', '#b45309')
+      banner = renderBanner('DataBuff ChatBI 测试模式：登录鉴权已关闭', '#b45309', bannerTop)
     }
 
     const verify = async () => {
       const authenticated = await checkAuthentication(config)
       if (stopped) return
       if (!authenticated) {
-        if (!banner) banner = renderBanner('DataBuff 登录已失效，正在跳转登录页…', '#b91c1c')
+        if (!banner) banner = renderBanner('DataBuff 登录已失效，正在跳转登录页…', '#b91c1c', bannerTop)
         redirectToLogin(config)
         return
       }

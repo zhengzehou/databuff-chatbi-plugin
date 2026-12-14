@@ -148,6 +148,38 @@ let opening: Promise<KvUnitLike | undefined> | undefined
 let bridgeBase: string | undefined
 let bridgeUnit: KvUnitLike | undefined
 let bridgeCheckedAt = 0
+/**
+ * 是否已经完成过一次后端探测。
+ *
+ * 用来区分「确认没有数据库」与「还没探测」：浏览器据此决定刷新页面时是否
+ * 值得发一次角色读回请求。未探测时按没有数据库处理（回退浏览器缓存），
+ * 宁可少发一次请求，也不要在没有数据库时打出一条 404。
+ */
+let probed = false
+
+/** 角色存储的实际落点：db = 数据库；memory = 仅进程内；unknown = 尚未探测。 */
+export type RoleStorageKind = 'db' | 'memory' | 'unknown'
+
+/**
+ * 同步读取当前已知的存储形态（不做任何 IO）。
+ *
+ * 供注入浏览器配置使用：只有 db 才意味着刷新后服务端还能读回角色。
+ */
+export function roleStorageKind(): RoleStorageKind {
+  if (sharedUnit || bridgeUnit) return 'db'
+  return probed ? 'memory' : 'unknown'
+}
+
+/**
+ * 主动探测一次存储后端，让 `roleStorageKind()` 在页面加载前就有结论。
+ *
+ * 复用写入路径的探测与缓存，不会额外打开 unit；探测失败也只是把结论落成
+ * memory，不影响角色写入（写入仍会再试一次并按需回退内存）。
+ */
+export async function probeRoleStorage(ctx: Context): Promise<RoleStorageKind> {
+  await ensureUnit(ctx)
+  return roleStorageKind()
+}
 
 /** 最近一次后端探测的逐步骤诊断，供 GET 端点暴露给部署者排查。 */
 export interface RoleStoreDiagnostics {
@@ -338,15 +370,20 @@ async function ensureBridgeUnit(ctx: Context): Promise<KvUnitLike | undefined> {
 async function ensureUnit(ctx: Context): Promise<KvUnitLike | undefined> {
   // Channel 0 (preferred): dsh-storage-db 内部 KV 桥接，跨 isolate 可靠。
   const bridged = await ensureBridgeUnit(ctx)
-  if (bridged) return bridged
+  if (bridged) {
+    probed = true
+    return bridged
+  }
 
   const backend = resolveRoleBackend(ctx)
   // 每次调用都重新判断：dsh-storage-db 晚于本插件加载时也能自动切到数据库。
   if (!backend?.kv) {
+    probed = true
     diagnostics = { ...diagnostics, activeBackend: 'memory' }
     return undefined
   }
   if (sharedUnit && sharedBackend === backend) {
+    probed = true
     diagnostics = { ...diagnostics, activeBackend: 'local' }
     return sharedUnit
   }
@@ -360,10 +397,12 @@ async function ensureUnit(ctx: Context): Promise<KvUnitLike | undefined> {
       (unit) => {
         sharedUnit = unit
         sharedBackend = backend
+        probed = true
         diagnostics = { ...diagnostics, kvOpen: 'ok', resolved: true, activeBackend: 'local' }
         return unit
       },
       (error) => {
+        probed = true
         diagnostics = {
           ...diagnostics,
           kvOpen: `failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -448,6 +487,7 @@ export async function closeRoleStore(): Promise<void> {
   bridgeUnit = undefined
   bridgeBase = undefined
   bridgeCheckedAt = 0
+  probed = false
   opening = undefined
   if (unit) await unit.close().catch(() => {})
   if (bridged) await bridged.close().catch(() => {})
@@ -460,5 +500,6 @@ export function resetRoleStore(): void {
   bridgeUnit = undefined
   bridgeBase = undefined
   bridgeCheckedAt = 0
+  probed = false
   opening = undefined
 }

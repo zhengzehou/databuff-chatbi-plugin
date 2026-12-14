@@ -4,7 +4,8 @@ This package is a DSH bundle for the DataBuff/APM ChatBI agent.
 
 ## Requirements
 
-- DSH stable release `>=0.2.2`; pre-releases of `0.2.2` (including `0.2.2-rc.5`) are supported
+- DSH `>=0.3.0-0` (including later pre-releases and stable); older versions are not supported
+- Keep the native tool root (`tool-registry-native`) enabled; the PTC root (`run_code`) is not supported
 - DSH MCP settings containing a streamable-http server named chatbi-databuff
 - Node.js supported by the installed DSH release
 
@@ -55,7 +56,9 @@ environment, remove it so it cannot create a second or conflicting connection.
 
 The plugin only checks that DSH exposes the configured server's allowed tools.
 If the server is missing, disconnected, or exposes no supported tools, session
-creation will fail with the server name shown in the error.
+creation still succeeds: the server logs the missing MCP server, and the browser
+shows a top banner with the exact `cordis.patch.yml` entry, the config file path,
+and the restart step so the issue can be fixed without a hard failure.
 
 ## Workspace and authentication
 
@@ -147,3 +150,12 @@ stores the binding in the `dsh-db` KV backend when `dsh-storage-db` is installed
 and registered, and falls back to an in-process map otherwise. The role bar
 becomes read-only once the session starts. No extra configuration is required
 for the fallback.
+
+The reload read-back only runs when the server actually has a database backend:
+at startup the plugin probes the role store and injects the result as
+`roleStorage` (`db` / `memory` / `unknown`) alongside the other browser config.
+With `memory` (no `dsh-storage-db`, or its database disabled) or `unknown` the
+browser skips the request entirely and uses the cached `sessionId → role`
+instead, so no guaranteed-404 call shows up in the network panel. When
+`dsh-storage-db` loads after this plugin the probe result updates and the next
+page reload resumes the server read-back.
