@@ -10,7 +10,7 @@ import {
   isAllowedTool,
 } from './policy'
 import { registerReportTool } from './report'
-import { closeRoleStore, createRoleStore } from './role-store'
+import { closeRoleStore, createRoleStore, roleStoreDiagnostics } from './role-store'
 import {
   CHATBI_ROLE_SOURCE_KIND,
   CHATBI_ROLE_SYNC_PATH,
@@ -186,6 +186,23 @@ function registerRoleSyncRoute(ctx: Context): void {
           if (!sessionId) {
             res.writeHead(400, { 'cache-control': 'no-store' })
             res.end()
+            return
+          }
+          // Diagnostic mode: expose the backend-detection chain so deployments
+          // can see exactly why the role store fell back to memory. Kept behind
+          // ?diagnose=1 so the normal read-back payload stays unchanged.
+          if (requestUrl.searchParams.get('diagnose') === '1') {
+            const role = await store.get(sessionId)
+            res.writeHead(200, {
+              'cache-control': 'no-store',
+              'content-type': 'application/json; charset=utf-8',
+            })
+            res.end(JSON.stringify({
+              sessionId,
+              role: role ?? null,
+              source: store.kind,
+              diagnostics: roleStoreDiagnostics(),
+            }))
             return
           }
           const roleParam = requestUrl.searchParams.get('role')?.trim() ?? ''

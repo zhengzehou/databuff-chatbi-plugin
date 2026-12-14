@@ -268,10 +268,25 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 **角色与会话绑定（刷新/切节点不变）**：角色在会话创建时确定，之后绑定到该会话。
 浏览器上报时同时把 `sessionId → 角色` 写入存储，服务端按以下顺序选择存储后端：
 
-1. 探测到 `dsh-storage-db` 已注册 `dsh-db` KV 后端时，写入其 KV 表（unit
-   `databuff-chatbi-role`，表 `roles`）；进程重启后仍可读回。
-2. 没有该后端（未安装数据库插件、尚未注册、或读写抛错）时，自动回退到进程内
+1. **优先走 dsh-storage-db 的内部 KV 桥接**（需要 `@houze/dsh-storage-db`
+   升级到含桥接的版本）：本插件通过 `http://127.0.0.1:<webServer.port>/api/dsh-storage-kv`
+   调用同机 dsh-storage-db 暴露的 KV 接口（open/get/put，读取单条记录），写入其 KV 表（unit
+   `databuff_chatbi_role`，表 `roles`；unit 名只允许小写字母、数字、下划线）。
+   HTTP 路由全局可见，因此即使两个插件处于
+   不同 Cordis isolate 也能复用同一个数据库后端，进程重启后仍可读回。桥接仅接受
+   回环地址，并可用 `DSH_STORAGE_KV_TOKEN` 环境变量设置共享密钥（两端需一致）。
+2. 桥接不可用（dsh-storage-db 未装/旧版/未配置）时，回退到 `ctx.get('storage')`
+   与 `ctx.get('storage.backend.dsh-db')` 两条本地服务通道（同一作用域时可用）。
+3. 以上都不可用（未安装数据库插件、尚未注册、或读写抛错）时，自动回退到进程内
    Map；浏览器端另有 localStorage 兜底，因此刷新页面后角色依旧保持。
+
+读取侧另有一层进程内缓存：角色绑定写入后即进缓存，每轮会话注入直接读缓存，不再
+访问数据库；只有进程刚启动、跨节点或缓存条目被淘汰时才回查数据库并回填，避免
+会话数增长后读开销线性放大（服务端 `/get` 内部仍是快照读取，因此这一层不可省）。
+
+排查存储实际落点：`GET /dsh-chatbi-role?sessionId=<id>&diagnose=1` 返回诊断字段，
+其中 `activeBackend` 为 `bridge`/`local`/`memory`，并含 `bridgeService`、`bridgeOpen`
+等逐步骤结果。
 
 **读回只发生在刷新页面时**：浏览器把最后一次上报的 `sessionId` 存在 localStorage
 （`databuff-chatbi-role:lastSessionId`），页面加载后用它请求一次
