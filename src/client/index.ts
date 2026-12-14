@@ -929,9 +929,12 @@ export function apply(ctx: Context): void {
 
   const browser = config ?? FALLBACK_BROWSER_CONFIG
 
+  // 登录与登录态验证已由 dsh-login 插件统一负责（登录墙 + 会话校验），
+  // chatbi 不再请求 authStatusUrl，也不再读取接口声明的默认角色。
+  // 需要恢复时取消下面两段注释即可。
   // The declared default role is independent of the login check below, so it
   // is resolved even when the host injected no config or disabled auth.
-  void syncServerDefaultRole(browser)
+  // void syncServerDefaultRole(browser)
 
   // MCP 没配好时不再阻断会话创建，用顶部横幅给出带步骤的配置指引。
   ctx.effect(
@@ -946,32 +949,35 @@ export function apply(ctx: Context): void {
   }
   if (!config) return
 
-  ctx.effect(() => {
-    let stopped = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let banner: HTMLDivElement | undefined
-
-    const bannerTop = config.mcpUnavailable ? 32 : 0
-    if (!config.authRequired && config.showTestModeBanner) {
-      banner = renderBanner('DataBuff ChatBI 测试模式：登录鉴权已关闭', '#b45309', bannerTop)
-    }
-
-    const verify = async () => {
-      const authenticated = await checkAuthentication(config)
-      if (stopped) return
-      if (!authenticated) {
-        if (!banner) banner = renderBanner('DataBuff 登录已失效，正在跳转登录页…', '#b91c1c', bannerTop)
-        redirectToLogin(config)
-        return
-      }
-      timer = setTimeout(verify, config.authCheckIntervalMs)
-    }
-
-    void verify()
-    return () => {
-      stopped = true
-      if (timer) clearTimeout(timer)
-      banner?.remove()
-    }
-  })
+  // 登录校验与未登录跳转已停用：登录墙、会话过期跳转、登录失效横幅
+  // 都交给 dsh-login；聊天界面的“测试模式”提示横幅也随之停用。
+  // 恢复时取消整段注释即可。
+  // ctx.effect(() => {
+  //   let stopped = false
+  //   let timer: ReturnType<typeof setTimeout> | undefined
+  //   let banner: HTMLDivElement | undefined
+  //
+  //   const bannerTop = config.mcpUnavailable ? 32 : 0
+  //   if (!config.authRequired && config.showTestModeBanner) {
+  //     banner = renderBanner('DataBuff ChatBI 测试模式：登录鉴权已关闭', '#b45309', bannerTop)
+  //   }
+  //
+  //   const verify = async () => {
+  //     const authenticated = await checkAuthentication(config)
+  //     if (stopped) return
+  //     if (!authenticated) {
+  //       if (!banner) banner = renderBanner('DataBuff 登录已失效，正在跳转登录页…', '#b91c1c', bannerTop)
+  //       redirectToLogin(config)
+  //       return
+  //     }
+  //     timer = setTimeout(verify, config.authCheckIntervalMs)
+  //   }
+  //
+  //   void verify()
+  //   return () => {
+  //     stopped = true
+  //     if (timer) clearTimeout(timer)
+  //     banner?.remove()
+  //   }
+  // })
 }

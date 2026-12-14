@@ -7,16 +7,18 @@
 （`tool-registry-native`）；若 profile 启用了 PTC tool root（`run_code`），
 本插件会明确报错，因为 PTC 入口不是 MCP 工具，也无法传给 `tools.restrict()`。
 
-登录校验默认关闭（测试模式）。生产部署必须设置 `DATABUFF_AUTH_REQUIRED=true` 并配置
-DataBuff 登录状态与跳转地址。
+登录校验已停用：登录墙与会话校验由 `dsh-login` 插件统一负责，本插件不再请求
+`authStatusUrl`（默认 `/webapi/api/v1/dsh/auth/status`），也不再跳转 DataBuff 登录页
+或显示测试模式横幅。原逻辑保留在 `src/client/index.ts` 中（`apply()` 里两段已注释），
+需要恢复时取消注释即可。
 
 它提供以下边界：
 
 - 使用完整 persona，将 Agent 限定为 DataBuff 和 APM 问题；
 - Uses the chatbi-databuff MCP server registered by DSH;
 - 隐藏所有继承的 DSH 全局工具，并通过最终 guard 只允许明确配置的 DataBuff MCP Tool；
-- 设置 `DATABUFF_AUTH_REQUIRED=true` 后，浏览器定期验证 DataBuff 登录，未登录或登录失效时跳转登录页；
-- 登录校验关闭时进入测试模式并显示警告横幅；
+- ~~设置 `DATABUFF_AUTH_REQUIRED=true` 后，浏览器定期验证 DataBuff 登录，未登录或登录失效时跳转登录页~~（已停用，由 dsh-login 负责）；
+- ~~登录校验关闭时进入测试模式并显示警告横幅~~（随登录校验一并停用）；
 - 附带问数、巡检 Skill 文档和 DataBuff 专用 preset。
 
 ## 安全边界
@@ -231,7 +233,8 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 5. 分析深度递进：问数（描述性：是什么）→ 巡检（检测性：哪里不对）→ 运维（因果性：为什么）→ 答疑（解释性：怎么用）。
 6. 边界是软隔离：三者都会走到"统计→报告"路径，角色通过注入指令引导侧重，而非硬性限制工具范围。
 
-**默认角色**：页面启动时会请求一次 `authStatusUrl`（默认
+**默认角色**（当前随登录校验一并停用，角色条固定以内置默认值 `query` 即「智能问数」初始化；
+恢复方式同上，取消 `apply()` 里 `syncServerDefaultRole` 的注释即可）：页面启动时会请求一次 `authStatusUrl`（默认
 `/webapi/api/v1/dsh/auth/status`），若响应体含 `role` 字段（也兼容 `data.role`），
 且取值是四个角色名之一（智能问数 / 智能巡检 / 产品答疑 / 运维专家）或对应角色 key
 （`query` / `inspection` / `support` / `operations`，key 不区分大小写），就把它作为
