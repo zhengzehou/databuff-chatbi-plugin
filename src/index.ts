@@ -43,18 +43,6 @@ export interface Config {
   serverName?: string
   /** Raw DataBuff MCP tool names permitted for this agent. */
   allowedTools?: string[]
-  /** Require the browser to have a valid DataBuff login. */
-  authRequired?: boolean
-  /** Same-origin or CORS-enabled endpoint returning 2xx for a valid login. */
-  authStatusUrl?: string
-  /** DataBuff login page. */
-  loginUrl?: string
-  /** URL restored after login. Defaults to the current DSH page. */
-  redirectUrl?: string
-  /** Milliseconds before the browser rechecks login state. */
-  authCheckIntervalMs?: number
-  /** Visible warning when authentication is intentionally disabled. */
-  showTestModeBanner?: boolean
   /** Absolute path, or a path relative to the session workspace, for HTML reports. */
   reportDirectory?: string
   /** Browser-visible HTTP(S) base URL, optionally including a reverse-proxy path prefix. */
@@ -68,12 +56,6 @@ export interface Config {
 }
 
 interface BrowserConfig {
-  authRequired: boolean
-  authStatusUrl: string
-  loginUrl: string
-  redirectUrl: string
-  authCheckIntervalMs: number
-  showTestModeBanner: boolean
   /** 没发现 DataBuff MCP 工具时，浏览器顶部显示提示条而不阻断会话。 */
   mcpUnavailable: boolean
   /**
@@ -95,12 +77,6 @@ export function normalizeConfig(config: Config = {}): Required<Config> {
     allowedTools: config.allowedTools?.length
       ? [...new Set(config.allowedTools.map(value => value.trim()).filter(Boolean))]
       : [...DEFAULT_ALLOWED_TOOLS],
-    authRequired: config.authRequired ?? false,
-    authStatusUrl: config.authStatusUrl?.trim() || '/webapi/api/v1/dsh/auth/status',
-    loginUrl: config.loginUrl?.trim() || '/databuff/login',
-    redirectUrl: config.redirectUrl?.trim() || '',
-    authCheckIntervalMs: Math.max(10_000, config.authCheckIntervalMs ?? 60_000),
-    showTestModeBanner: config.showTestModeBanner ?? true,
     reportDirectory: config.reportDirectory?.trim() || '',
     reportPublicBaseUrl: config.reportPublicBaseUrl?.trim() || '',
     uiLocked: config.uiLocked ?? envFlag('DATABUFF_DSH_UI_LOCKED'),
@@ -423,12 +399,6 @@ export async function apply(ctx: Context, input: Config = {}): Promise<void> {
     : `DataBuff ChatBI denied non-APM tool "${exec.name}".`)
 
   const browserConfig: Omit<BrowserConfig, 'roleStorage'> = {
-    authRequired: config.authRequired,
-    authStatusUrl: config.authStatusUrl,
-    loginUrl: config.loginUrl,
-    redirectUrl: config.redirectUrl,
-    authCheckIntervalMs: config.authCheckIntervalMs,
-    showTestModeBanner: config.showTestModeBanner,
     mcpUnavailable: !mcpAvailable,
   }
 
@@ -452,8 +422,5 @@ export {
   createAllowedToolSet,
   DEFAULT_ALLOWED_TOOLS,
   isAllowedTool,
-  LOCAL_AUTH_STATUS_ORIGIN,
   publicToolName,
-  resolveAuthStatusUrl,
-  safeLoginUrl,
 } from './policy'

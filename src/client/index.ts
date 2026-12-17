@@ -1,8 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ADMIN_STORAGE_KEY, isAdminAccessGranted } from '../admin-access'
-import { resolveAuthStatusUrlCandidates, safeLoginUrl } from '../policy'
 import { findChatbiRole, roleSyncUrlCandidates } from '../roles'
-import { applyServerDefaultRole, applySessionRole, getSelectedRole, mountDataBuffHero } from './hero'
+import { applySessionRole, getSelectedRole, mountDataBuffHero } from './hero'
 
 export const name = '@databuff/dsh-plugin-chatbi'
 export const inject = ['conversation', 'layout', 'sessions', 'workspaces', 'uiWorkspace']
@@ -369,12 +368,6 @@ function installRoleSync(ctx: Context): () => void {
 }
 
 interface BrowserConfig {
-  authRequired: boolean
-  authStatusUrl: string
-  loginUrl: string
-  redirectUrl: string
-  authCheckIntervalMs: number
-  showTestModeBanner: boolean
   /** 服务端没发现 DataBuff MCP 工具时，顶部横幅给出配置指引。 */
   mcpUnavailable: boolean
   /**
@@ -386,17 +379,8 @@ interface BrowserConfig {
   roleStorage?: 'db' | 'memory' | 'unknown'
 }
 
-/**
- * Config used when the host injected none, so the server-declared default role
- * still resolves against the shipping auth status endpoint.
- */
+/** Config used when the host injected none. */
 const FALLBACK_BROWSER_CONFIG: BrowserConfig = {
-  authRequired: false,
-  authStatusUrl: '/webapi/api/v1/dsh/auth/status',
-  loginUrl: '/databuff/login',
-  redirectUrl: '',
-  authCheckIntervalMs: 60_000,
-  showTestModeBanner: true,
   mcpUnavailable: false,
   roleStorage: 'unknown',
 }
@@ -679,26 +663,6 @@ function collapseSidebarByDefault(ctx: Context): () => void {
   }
 }
 
-function renderBanner(text: string, background: string, top = 0): HTMLDivElement {
-  const banner = document.createElement('div')
-  banner.id = 'databuff-chatbi-auth-banner'
-  banner.textContent = text
-  banner.style.cssText = [
-    'position:fixed',
-    'left:0',
-    'right:0',
-    `top:${top}px`,
-    'z-index:2147483647',
-    `background:${background}`,
-    'color:#fff',
-    'font:600 13px/32px system-ui,sans-serif',
-    'text-align:center',
-    'box-shadow:0 1px 4px rgba(0,0,0,.2)',
-  ].join(';')
-  document.body.appendChild(banner)
-  return banner
-}
-
 /**
  * MCP 未配置时的提示横幅。
  *
@@ -760,7 +724,7 @@ function showMcpUnavailableBanner(): () => void {
     'position:fixed',
     'left:0',
     'right:0',
-    // 32px 留给可能同时出现的鉴权横幅，避免两个横幅互相遮挡配置步骤。
+    // 顶部留出间距，避免配置面板贴住页面顶端。
     'top:64px',
     'z-index:2147483646',
     'max-height:calc(100vh - 32px)',
@@ -830,94 +794,6 @@ function showMcpUnavailableBanner(): () => void {
   }
 }
 
-export function redirectToLogin(config: BrowserConfig): void {
-  const redirectUrl = config.redirectUrl || window.location.href
-  window.location.assign(safeLoginUrl(config.loginUrl, redirectUrl))
-}
-
-/** One auth status body, or undefined when the response is not a JSON object. */
-async function readStatusPayload(response: Response): Promise<Record<string, unknown> | undefined> {
-  try {
-    const payload = await response.json() as unknown
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined
-    return payload as Record<string, unknown>
-  } catch {
-    // A 2xx body that is not JSON (a SPA shell, an empty reply) is not the
-    // auth status endpoint; the next candidate gets a chance.
-    return undefined
-  }
-}
-
-/** The `role` a status body declares, tolerating a `data` wrapper. */
-function declaredRoleOf(payload: Record<string, unknown> | undefined): unknown {
-  if (!payload) return undefined
-  const wrapped = payload.data
-  const nested = wrapped && typeof wrapped === 'object' && !Array.isArray(wrapped)
-    ? (wrapped as { role?: unknown }).role
-    : undefined
-  return payload.role ?? nested
-}
-
-/**
- * Auth status request, carrying both the login state and the declared role.
- *
- * Candidates are tried in order (same-origin first, the local dev server as a
- * fallback): a deployment behind a reverse proxy answers on the same origin,
- * while a local page may only have the DataBuff backend on the dev port. The
- * first candidate that answers 2xx with a JSON object wins, so an HTML shell
- * or an empty reply never masks a working endpoint.
- */
-export async function readAuthStatus(config: BrowserConfig): Promise<{
-  authenticated: boolean
-  role?: unknown
-}> {
-  for (const url of resolveAuthStatusUrlCandidates(
-    config.authStatusUrl,
-    window.location.hostname,
-    window.location.origin,
-  )) {
-    try {
-      const response = await fetch(url, {
-        method: 'GET',
-        credentials: 'include',
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
-      })
-      if (!response.ok) continue
-      const payload = await readStatusPayload(response)
-      if (!payload) continue
-      return { authenticated: true, role: declaredRoleOf(payload) }
-    } catch {
-      // An unreachable candidate simply falls through to the next one.
-    }
-  }
-  return { authenticated: false }
-}
-
-export async function checkAuthentication(config: BrowserConfig): Promise<boolean> {
-  if (!config.authRequired) return true
-  return (await readAuthStatus(config)).authenticated
-}
-
-/**
- * Adopt the default role declared by the auth status endpoint.
- *
- * Read once at startup: a missing endpoint, a non-JSON body, or a `role` value
- * that names no known role all leave the existing default (智能问数) in place.
- */
-async function syncServerDefaultRole(config: BrowserConfig): Promise<void> {
-  const status = await readAuthStatus(config)
-  if (!findChatbiRole(status.role)) {
-    // 明确区分“接口没给角色”和“给了但界面没变”，排查时不必靠猜。
-    console.info(
-      '[databuff-chatbi] auth/status 未提供可识别的 role，角色条沿用本地默认值。',
-      status.role,
-    )
-    return
-  }
-  applyServerDefaultRole(status.role)
-}
-
 export function apply(ctx: Context): void {
   const config = window.__DATABUFF_CHATBI_CONFIG__
 
@@ -929,12 +805,8 @@ export function apply(ctx: Context): void {
 
   const browser = config ?? FALLBACK_BROWSER_CONFIG
 
-  // 登录与登录态验证已由 dsh-login 插件统一负责（登录墙 + 会话校验），
-  // chatbi 不再请求 authStatusUrl，也不再读取接口声明的默认角色。
-  // 需要恢复时取消下面两段注释即可。
-  // The declared default role is independent of the login check below, so it
-  // is resolved even when the host injected no config or disabled auth.
-  // void syncServerDefaultRole(browser)
+  // 登录校验与未登录跳转统一交给 dsh-login 等外部插件，
+  // 本插件不再请求 auth/status 接口，也不读取接口声明的默认角色。
 
   // MCP 没配好时不再阻断会话创建，用顶部横幅给出带步骤的配置指引。
   ctx.effect(
@@ -947,37 +819,4 @@ export function apply(ctx: Context): void {
     ctx.effect(hideNewSessionWorkspacePicker, 'databuff-chatbi.workspace-picker-lock')
     ctx.effect(() => collapseSidebarByDefault(ctx), 'databuff-chatbi.sidebar-default-collapsed')
   }
-  if (!config) return
-
-  // 登录校验与未登录跳转已停用：登录墙、会话过期跳转、登录失效横幅
-  // 都交给 dsh-login；聊天界面的“测试模式”提示横幅也随之停用。
-  // 恢复时取消整段注释即可。
-  // ctx.effect(() => {
-  //   let stopped = false
-  //   let timer: ReturnType<typeof setTimeout> | undefined
-  //   let banner: HTMLDivElement | undefined
-  //
-  //   const bannerTop = config.mcpUnavailable ? 32 : 0
-  //   if (!config.authRequired && config.showTestModeBanner) {
-  //     banner = renderBanner('DataBuff ChatBI 测试模式：登录鉴权已关闭', '#b45309', bannerTop)
-  //   }
-  //
-  //   const verify = async () => {
-  //     const authenticated = await checkAuthentication(config)
-  //     if (stopped) return
-  //     if (!authenticated) {
-  //       if (!banner) banner = renderBanner('DataBuff 登录已失效，正在跳转登录页…', '#b91c1c', bannerTop)
-  //       redirectToLogin(config)
-  //       return
-  //     }
-  //     timer = setTimeout(verify, config.authCheckIntervalMs)
-  //   }
-  //
-  //   void verify()
-  //   return () => {
-  //     stopped = true
-  //     if (timer) clearTimeout(timer)
-  //     banner?.remove()
-  //   }
-  // })
 }

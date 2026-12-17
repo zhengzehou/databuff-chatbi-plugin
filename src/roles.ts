@@ -111,12 +111,12 @@ export function resolveChatbiRole(key: unknown): ChatbiRole {
 }
 
 /**
- * Resolve a role from a server-declared value, or `undefined` when it names none.
+ * Resolve a role from a reported value, or `undefined` when it names none.
  *
- * The auth status endpoint declares the default role by its display name
- * (智能问数 / 智能巡检 / 产品答疑 / 运维专家); the stable key is accepted too so a
- * deployment may report either form. Matching is exact apart from key case, so
- * an unexpected value never silently selects the wrong role.
+ * The role may be reported by its display name (智能问数 / 智能巡检 / 产品答疑 /
+ * 运维专家) or by its stable key (query / inspection / support / operations);
+ * keys are matched case-insensitively. Matching is otherwise exact so an
+ * unexpected value never silently selects the wrong role.
  */
 export function findChatbiRole(value: unknown): ChatbiRole | undefined {
   if (typeof value !== 'string') return undefined

@@ -67,9 +67,9 @@ DSH assigns to it, so existing sessions never conflict with a plugin-selected
 directory. DATABUFF_DSH_WORKSPACE_ROOT is no longer used. The lock switch only
 hides the workspace picker in the browser.
 
-Authentication defaults to disabled test mode. In production, set
-DATABUFF_AUTH_REQUIRED=true and configure DATABUFF_AUTH_STATUS_URL,
-DATABUFF_LOGIN_URL, and DATABUFF_DSH_REDIRECT_URL for the DataBuff deployment.
+The plugin does not implement login checks, auth redirects, or authorization.
+Login walls and session validation are owned by DSH / an external login plugin
+such as `dsh-login`; this package makes no calls to any auth status endpoint.
 Do not expose an unauthenticated deployment to untrusted users.
 
 ## HTML report storage and download

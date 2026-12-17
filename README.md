@@ -7,18 +7,17 @@
 （`tool-registry-native`）；若 profile 启用了 PTC tool root（`run_code`），
 本插件会明确报错，因为 PTC 入口不是 MCP 工具，也无法传给 `tools.restrict()`。
 
-登录校验已停用：登录墙与会话校验由 `dsh-login` 插件统一负责，本插件不再请求
-`authStatusUrl`（默认 `/webapi/api/v1/dsh/auth/status`），也不再跳转 DataBuff 登录页
-或显示测试模式横幅。原逻辑保留在 `src/client/index.ts` 中（`apply()` 里两段已注释），
-需要恢复时取消注释即可。
+本插件不包含登录校验或授权逻辑：登录墙、会话校验与登录跳转统一由 `dsh-login`
+等外部插件负责，本插件不会请求 `auth/status` 或任何鉴权接口，也不读取接口声明的
+默认角色；角色条初始固定为内置默认值 `query`（智能问数），之后仅受浏览器手动选择
+与当前会话绑定角色影响。
 
 它提供以下边界：
 
 - 使用完整 persona，将 Agent 限定为 DataBuff 和 APM 问题；
 - Uses the chatbi-databuff MCP server registered by DSH;
 - 隐藏所有继承的 DSH 全局工具，并通过最终 guard 只允许明确配置的 DataBuff MCP Tool；
-- ~~设置 `DATABUFF_AUTH_REQUIRED=true` 后，浏览器定期验证 DataBuff 登录，未登录或登录失效时跳转登录页~~（已停用，由 dsh-login 负责）；
-- ~~登录校验关闭时进入测试模式并显示警告横幅~~（随登录校验一并停用）；
+- 不包含登录态检查、登录墙或登录跳转逻辑（由 DSH / 外部登录插件负责）；
 - 附带问数、巡检 Skill 文档和 DataBuff 专用 preset。
 
 ## 安全边界
@@ -47,17 +46,6 @@ Prompt 不是安全边界。实际约束由 preset 中未装载通用工具、`t
 
 `tools/list` 当前返回 25 个 Tool。未由 MCP 服务发布的 Tool 不会出现在 DSH 中。
 
-DataBuff 同时提供：
-
-```http
-GET /webapi/api/v1/dsh/auth/status
-```
-
-- 登录有效：返回任意 `2xx`；
-- 未登录或过期：返回 `401`；
-- 建议支持浏览器 Cookie；跨域部署需允许 credentials 和精确 Origin；
-- `/webapi/mcp` 在生产环境必须校验短期用户 Token 或受限服务 Token。
-
 ## 本地安装
 
 前提：本机已有 `E:/workspace/vscode/dsh/deepseek-harness`，Node.js 满足 DSH 要求。
@@ -77,10 +65,9 @@ cd E:\workspace\vscode\dsh\deepseek-harness
 pnpm dsh plugin --profile web add "E:/workspace/vscode/dsh/databuff-chatbi-plugin"
 ```
 
-测试模式启动：
+启动：
 
 ```powershell
-$env:DATABUFF_AUTH_REQUIRED='false'
 pnpm dsh web --patch E:/workspace/vscode/dsh/databuff-chatbi-plugin/cordis.patch.yml
 ```
 
@@ -193,13 +180,9 @@ $env:DATABUFF_DSH_REPORT_INDEX_FILE = 'D:\databuff\report-index.json'
 
 配置环境变量后重启 DSH。插件不会开放任意文件系统写入；此功能只保存并下载插件生成的 HTML 报告。
 
-生产模式示例：
+启动示例：
 
 ```powershell
-$env:DATABUFF_AUTH_REQUIRED='true'
-$env:DATABUFF_AUTH_STATUS_URL='/webapi/api/v1/dsh/auth/status'
-$env:DATABUFF_LOGIN_URL='/databuff/login'
-$env:DATABUFF_DSH_REDIRECT_URL='/ai/'
 pnpm dsh web --patch E:/workspace/vscode/dsh/databuff-chatbi-plugin/cordis.patch.yml
 ```
 
@@ -233,21 +216,12 @@ MCP authorization remains a DSH process-level setting; configure it in the DSH M
 5. 分析深度递进：问数（描述性：是什么）→ 巡检（检测性：哪里不对）→ 运维（因果性：为什么）→ 答疑（解释性：怎么用）。
 6. 边界是软隔离：三者都会走到"统计→报告"路径，角色通过注入指令引导侧重，而非硬性限制工具范围。
 
-**默认角色**（当前随登录校验一并停用，角色条固定以内置默认值 `query` 即「智能问数」初始化；
-恢复方式同上，取消 `apply()` 里 `syncServerDefaultRole` 的注释即可）：页面启动时会请求一次 `authStatusUrl`（默认
-`/webapi/api/v1/dsh/auth/status`），若响应体含 `role` 字段（也兼容 `data.role`），
-且取值是四个角色名之一（智能问数 / 智能巡检 / 产品答疑 / 运维专家）或对应角色 key
-（`query` / `inspection` / `support` / `operations`，key 不区分大小写），就把它作为
-角色条的默认选中项。接口不存在、返回非 JSON、缺少 `role` 或取值不在上述范围内时，
-保持原有默认值 `query`（智能问数）。**用户手动点选过角色后不再被覆盖**；该请求只在
-启动时发一次，与登录态轮询互不影响（鉴权关闭时同样会读一次）。
+**默认角色**：插件不再请求鉴权状态接口或读取接口声明的默认角色，角色条以
+内置默认值 `query`（智能问数）初始化。用户手动点选后以本次选择为准。
 
-接口地址会依次尝试「同源路径 → 本地开发服务（`http://localhost:5173`）」，第一个
-返回 2xx JSON 对象的候选生效；网关返回的 HTML 页面或空响应不会顶掉可用的候选。
-
-**新会话页面始终按接口声明的角色初始化**：刷新页面时读回的历史会话角色只作用于
-那个会话本身（对话页），不会把新会话页面的默认角色替换成上次用过的角色。优先级为
-「当前会话绑定的角色 > 用户本次手动选择 > 接口声明的默认角色 > 内置默认 `query`」。
+**新会话页面初始化规则**：刷新页面时读回的历史会话角色只作用于那个会话本身
+（对话页），不会把新会话页面的默认角色替换成上次用过的角色。优先级为
+「当前会话绑定的角色 > 用户本次手动选择 > 内置默认 `query`」。
 
 选定角色后，浏览器把角色上报给 DSH 宿主：
 
@@ -322,7 +296,8 @@ localStorage 缓存——那份缓存本来就是同一浏览器上报时写下�
 
 ## 鉴权说明
 
-`DATABUFF_AUTH_REQUIRED=false` 只跳过 DSH 页面登录检查。以下限制始终生效：
+本插件不负责登录鉴权，登录态校验由 DSH 及部署的登录插件负责。插件侧始终只保留
+工具边界限制：
 
 - DSH 通用工具不可用；
 - DataBuff MCP Tool 精确白名单；
@@ -357,7 +332,6 @@ Schema、只读 Doris、自监控与 Prometheus Tool。工具必须同时满足�
 #dsh plugin --profile web remove @databuff/dsh-plugin-chatbi
 #dsh plugin --profile web add 
 export DATABUFF_DSH_REPORT_PUBLIC_BASE_URL=https://opt.uletm.com/dsh
-export DATABUFF_AUTH_REQUIRED='false'
 export DSH_LOGIN_AUTH_API_URL=https://opt.uletm.com/webapi/api/v1/dsh/auth/status
 export DSH_LOGIN_LOGIN_REDIRECT_URL=https://opt.uletm.com/databuff/
 export DSH_LOGIN_WEB_BASE_PATH=/dsh

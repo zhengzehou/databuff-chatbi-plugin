@@ -46,16 +46,11 @@ const ROLE_PROFILES = CHATBI_ROLES
 
 /** Role currently selected by the hero role bar. */
 let selectedRole: string = DEFAULT_CHATBI_ROLE
-/** True once the user picks a role; the server default never overrides it. */
-let rolePickedByUser = false
-/** Role declared by the auth status endpoint, applied until the user picks. */
-let serverDefaultRole: string | undefined
 /**
  * Role restored from the current session's persisted binding.
  *
  * Once set it outranks every other default: a session is created with one role
- * and must keep showing it across reloads and node switches, regardless of a
- * later auth-status report.
+ * and must keep showing it across reloads and node switches.
  */
 let sessionRole: string | undefined
 
@@ -75,12 +70,6 @@ export function clearSessionRole(): void {
  * Called once when a ChatBI session becomes active. The picker is already
  * locked in that phase, so this only updates the read-only badge; it never
  * reopens switching.
- *
- * It must not set {@link rolePickedByUser}: a read-back of the *previous*
- * session's role happens on page load, while the page is usually still on the
- * hero phase (a brand-new conversation). Treating that read-back as a manual
- * pick would freeze the picker on a stale role and hide the default role the
- * auth status endpoint declares.
  */
 export function applySessionRole(value: unknown): boolean {
   const role = findChatbiRole(value)
@@ -101,16 +90,12 @@ function isHeroPhase(root: Element | undefined): boolean {
 /**
  * Role in force for one hero root.
  *
- * Order: an active conversation keeps its bound role; on the hero page a
- * manual pick wins, then the role the auth status endpoint declares, then
- * whatever the bar already shows (the built-in default). The previous
- * session's role never applies to a brand-new conversation, so opening the
- * app always shows the server-declared default role.
+ * Order: an active conversation keeps its bound role; on the hero page the
+ * last selection wins, falling back to the built-in default. The previous
+ * session's role never applies to a brand-new conversation.
  */
 function roleFor(root: Element | undefined): string {
   if (!isHeroPhase(root) && sessionRole) return sessionRole
-  if (rolePickedByUser) return selectedRole
-  if (serverDefaultRole) return serverDefaultRole
   return selectedRole
 }
 
@@ -137,35 +122,6 @@ function syncRoleBars(): void {
       item.setAttribute('aria-checked', String(item.dataset.role === current))
     }
   }
-}
-
-/**
- * True when the page is (or is about to render) the empty hero page rather
- * than an existing conversation.
- */
-function heroMounted(): boolean {
-  if (document.querySelector('[data-phase="hero"]')) return true
-  return !document.querySelector('[data-phase="active"]')
-}
-
-/**
- * Adopt the role declared by `webapi/api/v1/dsh/auth/status` as the default.
- *
- * Returns false when the value names no known role, which leaves the existing
- * default in place. A role the user picked by hand always wins, so a late or
- * repeated report can never change the selection out from under them. Inside
- * an existing conversation only the recorded default is updated, because that
- * conversation keeps the role it was created with.
- */
-export function applyServerDefaultRole(value: unknown): boolean {
-  const role = findChatbiRole(value)
-  if (!role) return false
-  serverDefaultRole = role.key
-  if (rolePickedByUser) return true
-  if (!heroMounted()) return true
-  selectedRole = role.key
-  syncRoleBars()
-  return true
 }
 
 function setComposerText(root: Element, text: string): void {
@@ -474,7 +430,6 @@ function createRolePicker(root: Element, locked: boolean): HTMLElement {
       : null
     const role = item?.dataset.role
     if (!role) return
-    rolePickedByUser = true
     selectedRole = resolveChatbiRole(role).key
     syncRoleBars()
     close()
